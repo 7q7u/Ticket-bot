@@ -236,8 +236,11 @@ app.post('/save', (req, res) => {
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`🌐 لوحة تحكم doha شغالة على البورت ${PORT}`));
 
-if (!process.env.DISCORD_TOKEN) {
-  console.error('❌ خطأ: لازم تضيف DISCORD_TOKEN في Environment Variables');
+const token = process.env.DISCORD_TOKEN || process.env.TOKEN;
+if (!token) {
+  console.error('❌ خطأ: التوكن غير موجود في Environment Variables!');
 } else {
-  client.login(process.env.DISCORD_TOKEN);
+  client.login(token)
+    .then(() => console.log('✅ ONLINE! البوت اشتغل تمام'))
+    .catch(err => console.error('❌ ERROR في تسجيل الدخول:', err));
 }
