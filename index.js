@@ -46,7 +46,7 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
 // دالة ذكية تستدعي Gemini مع موديل احتياطي إذا هنق الأول
 async function askGemini(prompt) {
-  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  const modelsToTry = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
   let lastError = null;
   for (const modelName of modelsToTry) {
     try {
