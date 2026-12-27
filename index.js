@@ -357,7 +357,14 @@ client.on('messageCreate', async (message) => {
 
     const replyText = await askAI(fullSystemPrompt, historyMessages, 450, 0.55);
     const cleanReply = (replyText || '').replace(/\[NEED_ADMIN\]/g, '').trim();
-    if (!cleanReply) return;
+
+    if (!cleanReply) {
+      await message.reply({
+        content: 'هلا بك، آمرني وش بغيت بالضبط عشان أساعدك؟',
+        allowedMentions: { parse: [], repliedUser: false }
+      });
+      return;
+    }
 
     await message.reply({
       content: cleanReply,
