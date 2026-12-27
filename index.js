@@ -12,8 +12,10 @@ const fs = require('fs');
 const path = require('path');
 const { GoogleGenAI } = require('@google/genai');
 
-// تحميل الإعدادات من ملف config.json
+// ملفات الإعدادات وذاكرة التعلم
 const configPath = path.join(__dirname, 'config.json');
+const memoryPath = path.join(__dirname, 'memory.json');
+
 function loadConfig() {
   try {
     return JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -26,8 +28,43 @@ function saveConfig(newConfig) {
   fs.writeFileSync(configPath, JSON.stringify(newConfig, null, 2), 'utf8');
 }
 
+function loadMemory() {
+  try {
+    if (!fs.existsSync(memoryPath)) return [];
+    return JSON.parse(fs.readFileSync(memoryPath, 'utf8'));
+  } catch {
+    return [];
+  }
+}
+function saveMemory(mem) {
+  // يحتفظ بآخر 20 مثال من تعامل الإدارة عشان يتعلم منهم بدون ما يثقل
+  const trimmed = mem.slice(-20);
+  fs.writeFileSync(memoryPath, JSON.stringify(trimmed, null, 2), 'utf8');
+}
+
 // إعداد الذكاء الاصطناعي (Gemini)
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+
+// دالة ذكية تستدعي Gemini مع موديل احتياطي إذا هنق الأول
+async function askGemini(prompt) {
+  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  let lastError = null;
+  for (const modelName of modelsToTry) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+      });
+      if (response && response.text && response.text.trim()) {
+        return response.text.trim();
+      }
+    } catch (err) {
+      lastError = err;
+      console.error(`فشل الموديل ${modelName}:`, err.message || err);
+    }
+  }
+  throw lastError || new Error('كل الموديلات فشلت');
+}
 
 // إعداد بوت ديسكورد
 const client = new Client({
@@ -46,7 +83,7 @@ client.once('ready', () => {
   console.log(`✅ بوت سيرفر doha شغال وجاهز باسم: ${client.user.tag}`);
 });
 
-// التعامل مع الرسائل (إنشاء بانل التذاكر + الرد التلقائي + AI داخل التذاكر)
+// التعامل مع الرسائل (إنشاء بانل التذاكر + الرد التلقائي + AI + التعلم من التكتات)
 client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild) return;
   const config = loadConfig();
@@ -78,17 +115,35 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
-  // تشغيل الـ AI داخل رومات التذاكر فقط
+  // داخل رومات التذاكر فقط
   if (message.channel.name && message.channel.name.startsWith('ticket-')) {
-    // إذا اللي كتب إداري -> يسكت البوت
-    if (config.adminRoleId && message.member.roles.cache.has(config.adminRoleId)) return;
+    const isAdmin = config.adminRoleId && message.member.roles.cache.has(config.adminRoleId);
+
+    // إذا اللي كتب إداري: يسكت البوت ويتعلم من أسلوب رده على العضو!
+    if (isAdmin) {
+      try {
+        const recent = await message.channel.messages.fetch({ limit: 5 });
+        const lastUserMsg = recent.find(m => !m.author.bot && m.author.id !== message.author.id);
+        if (lastUserMsg && lastUserMsg.content && message.content.length > 3) {
+          const memory = loadMemory();
+          memory.push({
+            q: lastUserMsg.content.slice(0, 120),
+            a: message.content.slice(0, 200)
+          });
+          saveMemory(memory);
+        }
+      } catch (e) {
+        console.error('Memory save error:', e);
+      }
+      return;
+    }
 
     try {
       // سحب آخر 15 رسالة للتأكد كم شخص يتكلم في التكت
       const fetchedMessages = await message.channel.messages.fetch({ limit: 15 });
       const uniqueHumans = new Set(
         fetchedMessages
-          .filter(m => !m.author.bot) // تجاهل البوتات
+          .filter(m => !m.author.bot)
           .map(m => m.author.id)
       );
 
@@ -96,20 +151,27 @@ client.on('messageCreate', async (message) => {
       if (uniqueHumans.size >= 2) return;
 
       await message.channel.sendTyping();
+
+      // تجهيز سياق المحادثة الحالية
       const historyText = fetchedMessages
         .reverse()
-        .slice(-6) // ياخذ آخر 6 رسائل للسياق
+        .slice(-8)
         .map(m => `${m.author.bot ? 'البوت' : 'العضو'}: ${m.content}`)
         .join('\n');
 
-      const prompt = `${config.aiSystemPrompt}\n\nسياق المحادثة:\n${historyText}\n\nرد على آخر رسالة للعضو بشكل عادي ومباشر بدون أي تنسيق أو مربعات أو منشن:`;
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: prompt,
-      });
+      // تجهيز أمثلة التعلم من التكتات السابقة
+      const memory = loadMemory();
+      const learnedText = memory.length > 0
+        ? `\n\nأمثلة من طريقة تعامل إدارة سيرفر doha في تكتات سابقة (تعلم منها نفس الأسلوب واللهجة):\n` +
+          memory.slice(-10).map(item => `العضو: ${item.q}\nرد الإدارة: ${item.a}`).join('\n---\n')
+        : '';
 
-      const replyText = response.text ? response.text.trim() : '';
-      if (!replyText || replyText.includes('[NEED_ADMIN]')) {
+      const systemText = config.aiSystemPrompt || 'أنت مساعد دعم فني ذكي وودود في سيرفر ديسكورد اسمه doha. رد باللهجة الخليجية/العربية البسيطة وبشكل مباشر.';
+      const prompt = `${systemText}${learnedText}\n\nسياق المحادثة الحالية:\n${historyText}\n\nتعليمات مهمة:\n- رد على آخر رسالة للعضو بشكل طبيعي ومباشر بدون أي منشن أو مربعات أو تنسيق.\n- إذا العضو يسولف أو يسأل سؤال عام (مثل كيف حالك أو السلام)، رد عليه بلطافة.\n- لا تكتب [NEED_ADMIN] إلا إذا الموضوع مستحيل ينحل بدون صلاحيات إدارة (مثل فك باند أو مشكلة مالية).\nردك:`;
+
+      const replyText = await askGemini(prompt);
+
+      if (replyText.includes('[NEED_ADMIN]')) {
         await message.reply({
           content: 'المعذرة، هذا الموضوع يحتاج متابعة من الإدارة، بيفيدونك إن شاء الله.',
           allowedMentions: { parse: [], repliedUser: false }
@@ -121,9 +183,10 @@ client.on('messageCreate', async (message) => {
         });
       }
     } catch (error) {
-      console.error('AI Error:', error);
+      console.error('AI Error details:', error);
+      // بدل ما يرد "واجهت مشكلة" على طول، يرد رد عام محترم بدون إزعاج
       await message.reply({
-        content: 'واجهت مشكلة بسيطة في الرد التلقائي، الإدارة بيساعدونك حالاً.',
+        content: 'هلا بك، لحظات وبيرد عليك الدعم الفني وبيفيدك إن شاء الله.',
         allowedMentions: { parse: [], repliedUser: false }
       });
     }
