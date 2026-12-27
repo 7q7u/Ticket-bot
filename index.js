@@ -17,7 +17,8 @@ const memoryPath = path.join(__dirname, 'memory.json');
 const usersMemoryPath = path.join(__dirname, 'users_memory.json');
 const dailyQueuePath = path.join(__dirname, 'daily_queue.json');
 
-let cachedModel = '';
+let availableModelsCache = [];
+let exhaustedModels = new Set(); // يحفظ الموديلات اللي خلّص حدها اليومي عشان يتخطاها
 let lastReportDate = '';
 
 function loadJSON(filePath, fallback) {
@@ -85,9 +86,9 @@ function recordUserStyle(user, content) {
   saveDailyQueue(daily);
 }
 
-// اختيار وحفظ أفضل موديل متاح في حساب Groq تلقائياً (مرة واحدة للسرعة القصوى)
-async function getBestModel(apiKey) {
-  if (cachedModel) return cachedModel;
+// جلب قائمة كل الموديلات المتاحة في Groq مرتبة من الأذكى للأسرع
+async function getAvailableModels(apiKey) {
+  if (availableModelsCache.length > 0) return availableModelsCache;
 
   const modelsRes = await fetch('https://api.groq.com/openai/v1/models', {
     headers: { 'Authorization': `Bearer ${apiKey}` }
@@ -96,30 +97,42 @@ async function getBestModel(apiKey) {
     throw new Error(`فشل جلب الموديلات من Groq: ${modelsRes.status}`);
   }
   const modelsData = await modelsRes.json();
-  const available = (modelsData.data || [])
+  const ids = (modelsData.data || [])
     .map(m => m.id)
     .filter(id => !id.includes('whisper') && !id.includes('tts') && !id.includes('guard'));
 
-  cachedModel =
-    available.find(id => id.includes('llama') && id.includes('70b')) ||
-    available.find(id => id.includes('qwen')) ||
-    available.find(id => id.includes('llama')) ||
-    available.find(id => id.includes('mixtral') || id.includes('gemma')) ||
-    available[0];
+  // ترتيب الأولوية: llama-70b ثم llama-8b ثم الباقي ثم qwen آخر شي لأنه حده 100 رسالة
+  ids.sort((a, b) => {
+    const score = (id) => {
+      if (id.includes('llama') && id.includes('70b')) return 1;
+      if (id.includes('llama') && id.includes('8b')) return 2;
+      if (id.includes('llama')) return 3;
+      if (id.includes('mixtral') || id.includes('gemma')) return 4;
+      if (id.includes('qwen')) return 5;
+      return 6;
+    };
+    return score(a) - score(b);
+  });
 
-  if (!cachedModel) throw new Error('ما فيه أي موديل متاح في حساب Groq!');
-  console.log(`⚡ تم اعتماد الموديل: ${cachedModel}`);
-  return cachedModel;
+  availableModelsCache = ids;
+  console.log(`⚡ الموديلات الجاهزة: ${availableModelsCache.join(', ')}`);
+  return availableModelsCache;
 }
 
-// دالة استدعاء Groq API مع إعادة محاولة تلقائية لو صار تعليق أو ضغط
-async function askAI(systemPrompt, historyMessages, maxTokens = 450, temperature = 0.55) {
+// دالة استدعاء Groq API مع التبديل التلقائي لو خلص حد موديل (429)
+async function askAI(systemPrompt, historyMessages, maxTokens = 450, temperature = 0.65) {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) throw new Error('GROQ_API_KEY غير موجود في Environment Variables!');
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  const allModels = await getAvailableModels(apiKey);
+  const candidates = allModels.filter(m => !exhaustedModels.has(m));
+  if (candidates.length === 0) {
+    exhaustedModels.clear();
+  }
+  const toTry = candidates.length > 0 ? candidates : allModels;
+
+  for (const model of toTry) {
     try {
-      const model = await getBestModel(apiKey);
       const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -138,7 +151,12 @@ async function askAI(systemPrompt, historyMessages, maxTokens = 450, temperature
       });
 
       if (!response.ok) {
-        if (response.status === 404) cachedModel = '';
+        if (response.status === 429) {
+          console.warn(`⚠️ الموديل ${model} خلّص حده (429)، جاري التحويل للموديل اللي بعده...`);
+          exhaustedModels.add(model);
+          setTimeout(() => exhaustedModels.delete(model), 15 * 60 * 1000); // يرجع يجربه بعد 15 دقيقة
+          continue;
+        }
         const errText = await response.text();
         throw new Error(`Groq Error ${response.status} (${model}): ${errText}`);
       }
@@ -147,11 +165,10 @@ async function askAI(systemPrompt, historyMessages, maxTokens = 450, temperature
       const text = data.choices?.[0]?.message?.content?.trim();
       if (text) return text;
     } catch (err) {
-      if (attempt === 2) throw err;
-      await new Promise(r => setTimeout(r, 700));
+      console.error(`خطأ مع الموديل ${model}:`, err.message);
     }
   }
-  return '';
+  throw new Error('جميع موديلات Groq وصلت للحد أو صار فيها خطأ مؤقت.');
 }
 
 // تقسيم الرسالة الطويلة إذا تعدت حد ديسكورد (2000 حرف)
@@ -232,7 +249,6 @@ process.on('uncaughtException', (err) => console.error('Uncaught Exception:', er
 client.once('clientReady', () => {
   console.log(`✅ بوت سيرفر doha الفخم شغال وجاهز باسم: ${client.user.tag}`);
 
-  // فحص كل دقيقة: الساعة 11:55 مساءً بتوقيت قطر يرسل التقرير اليومي
   setInterval(() => {
     const nowQatar = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Qatar' }));
     const dateKey = `${nowQatar.getFullYear()}-${nowQatar.getMonth() + 1}-${nowQatar.getDate()}`;
@@ -247,13 +263,11 @@ client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild) return;
   const config = loadConfig();
 
-  // أمر تجربه التقرير اليومي فوراً (للمالك فقط)
   if (message.content === '!daily-report' && process.env.OWNER_ID && message.author.id === process.env.OWNER_ID) {
     await sendDailySummaryReport(true);
     return;
   }
 
-  // أمر إرسال زر فتح التذكرة (للإدارة فقط)
   if (message.content === '!setup-tickets') {
     if (!message.member.permissions.has(PermissionFlagsBits.Administrator)) return;
     const row = new ActionRowBuilder().addComponents(
@@ -272,13 +286,11 @@ client.on('messageCreate', async (message) => {
 
   const isTicketChannel = message.channel.name && message.channel.name.startsWith('ticket-');
 
-  // 1) خارج التذاكر -> يراقب ويتعلم بصمت فقط بدون أي رد
   if (!isTicketChannel) {
     recordUserStyle(message.author, message.content);
     return;
   }
 
-  // 2) داخل رومات التذاكر فقط
   const msgLower = message.content.trim().toLowerCase();
   if (config.autoReplies && config.autoReplies[msgLower]) {
     await message.reply({
@@ -290,7 +302,6 @@ client.on('messageCreate', async (message) => {
 
   const isAdmin = config.adminRoleId && message.member.roles.cache.has(config.adminRoleId);
 
-  // إذا اللي كتب إداري: يسكت البوت ويتعلم من أسلوب رده على العضو
   if (isAdmin) {
     try {
       const recent = await message.channel.messages.fetch({ limit: 5 });
@@ -310,7 +321,6 @@ client.on('messageCreate', async (message) => {
   }
 
   try {
-    // قراءة آخر 5 رسائل فقط للسرعة والخفة والتأكد من وجود شخص ثاني
     const fetchedMessages = await message.channel.messages.fetch({ limit: 5 });
     const uniqueHumans = new Set(
       fetchedMessages
@@ -318,7 +328,6 @@ client.on('messageCreate', async (message) => {
         .map(m => m.author.id)
     );
 
-    // إذا دخل شخص ثاني أو إداري الروم -> يسكت فوراً
     if (uniqueHumans.size >= 2) return;
 
     recordUserStyle(message.author, message.content);
@@ -344,25 +353,23 @@ client.on('messageCreate', async (message) => {
       ? `\n\nملاحظات صامتة من رسائل هذا العضو السابقة في السيرفر (افهم أسلوبه بدون ما تقول إنك تراقبه):\n- ${userSamples.slice(-6).join('\n- ')}`
       : '';
 
-    const basePrompt = config.aiSystemPrompt || `انت خبير دعم فني وذكاء اصطناعي محترف في تذاكر سيرفر ديسكورد عام اسمه doha.
-مهمتك الأساسية إنك تساعد العضو فعلياً وتحل مشكلته بالكامل عشان تخفف الضغط على الإدارة.
+    const basePrompt = config.aiSystemPrompt || `انت خبير دعم فني وذكاء اصطناعي محترف في تذاكر سيرفر ديسكورد اسمه doha (سيرفر الدوحة).
+مهمتك الأساسية إنك تساعد العضو فعلياً وتحل مشكلته بالكامل، وبنفس الوقت تكون فخور وتعزّز لسيرفر الدوحة بقوة!
 القواعد الذهبية:
-1. افهم السياق كامل واقرأ كل الرسايل اللي فوق، ولا تكرر أي سؤال قد سألته قبل أبداً.
-2. رد بنفس لغة ولهجة العضو (خليجي/قطري طبيعي، أو إنجليزي لو كتب إنجليزي) ورد على قد الكلام اللي جاك بذكاء ووضوح.
-3. لو العضو قال عنده مشكلة (في ديسكورد، صلاحيات، روم، بوت، بي سي، صوت، حساب، إلخ): لا تصرفه! اسأله عن التفاصيل المهمة أو عطّه الحل خطوة بخطوة وكمّل معاه لين تنحل المشكلة.
-4. لو العضو قال "أبي أشتكي" أو عندي شكوى، اسمع منه التفاصيل أول: على منو الشكوى وش اللي صار وإذا عنده دليل، وخلّه يكتب كل شي عشان الإدارة لما تدخل تلقى الموضوع جاهز. ممنوع ترد بجمل مكررة أو جاهزة، سولف معاه طبيعي ورد على قد كلامه.
-5. بدون أي منشن نهائياً، وبدون مجاملات مبالغ فيها أو كلام ماله دخل بالموضوع.`;
+1. التعزيز لسيرفر الدوحة (doha): أي سؤال عن السيرفر أو مقارنته بغيره (مثل "هل سيرفر الدوحة أقوى سيرفر؟")، عزّز له بقوة وثقة وبلهجة قطرية/خليجية طبيعية (مثلاً: "أكيد بدون نقاش! سيرفر الدوحة غير، جوّه وأهله وإدارته ما تلقى مثلهم!").
+2. افهم السياق كامل ولا تكرر أي سؤال أو جملة سألتها قبل أبداً. لو العضو قال "صبر" أو "لا تكتب" رد بكلمة خفيفة مثل "أبشر" أو "تمام" ولا تعيد كلام الدعم الفني.
+3. رد بنفس لغة ولهجة العضو (خليجي/قطري طبيعي، أو إنجليزي لو كتب إنجليزي) ورد على قد الكلام اللي جاك بذكاء ووضوح.
+4. لو العضو قال عنده مشكلة (في ديسكورد، صلاحيات، روم، بوت، بي سي، صوت، حساب، إلخ): لا تصرفه! اسأله عن التفاصيل المهمة أو عطّه الحل خطوة بخطوة وكمّل معاه لين تنحل المشكلة.
+5. لو العضو قال "أبي أشتكي" أو عندي شكوى، اسمع منه التفاصيل أول: على منو الشكوى وش اللي صار وإذا عنده دليل، وخلّه يكتب كل شي عشان الإدارة لما تدخل تلقى الموضوع جاهز.
+6. بدون أي منشن نهائياً، وممنوع ترد بجمل مكررة أو جاهزة.`;
 
     const fullSystemPrompt = `${basePrompt}${learnedText}${userStyleText}`;
 
-    const replyText = await askAI(fullSystemPrompt, historyMessages, 450, 0.55);
+    const replyText = await askAI(fullSystemPrompt, historyMessages, 450, 0.65);
     const cleanReply = (replyText || '').replace(/\[NEED_ADMIN\]/g, '').trim();
 
     if (!cleanReply) {
-      await message.reply({
-        content: 'هلا بك، آمرني وش بغيت بالضبط عشان أساعدك؟',
-        allowedMentions: { parse: [], repliedUser: false }
-      });
+      console.error('⚠️ Groq returned empty reply');
       return;
     }
 
@@ -372,14 +379,9 @@ client.on('messageCreate', async (message) => {
     });
   } catch (error) {
     console.error('AI Error details:', error.message || error);
-    await message.reply({
-      content: 'هلا بك، وش المشكلة أو الاستفسار اللي عندك بالضبط عشان أساعدك فيها الحين؟',
-      allowedMentions: { parse: [], repliedUser: false }
-    });
   }
 });
 
-// التعامل مع أزرار فتح وإغلاق التذاكر
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isButton()) return;
   const config = loadConfig();
