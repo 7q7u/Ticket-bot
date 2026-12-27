@@ -73,16 +73,26 @@ client.on('messageCreate', async (message) => {
     await message.reply({ content: config.autoReplies[msgLower], allowedMentions: { repliedUser: false } });
     return;
   }
-
   // تشغيل الـ AI داخل رومات التذاكر فقط
   if (message.channel.name && message.channel.name.startsWith('ticket-')) {
     if (config.adminRoleId && message.member.roles.cache.has(config.adminRoleId)) return;
 
     try {
+      // سحب آخر 15 رسالة للتأكد كم شخص يتكلم في التكت
+      const fetchedMessages = await message.channel.messages.fetch({ limit: 15 });
+      const uniqueHumans = new Set(
+        fetchedMessages
+          .filter(m => !m.author.bot) // تجاهل البوتات
+          .map(m => m.author.id)
+      );
+
+      // إذا فيه شخصين أو أكثر يتكلمون في التكت -> يسكت البوت تماماً
+      if (uniqueHumans.size >= 2) return;
+
       await message.channel.sendTyping();
-      const fetchedMessages = await message.channel.messages.fetch({ limit: 6 });
       const historyText = fetchedMessages
         .reverse()
+        .slice(-6) // ياخذ آخر 6 رسائل للسياق
         .map(m => `${m.author.bot ? 'البوت' : 'العضو'}: ${m.content}`)
         .join('\n');
 
@@ -94,19 +104,17 @@ client.on('messageCreate', async (message) => {
 
       const replyText = response.text ? response.text.trim() : '';
       if (!replyText || replyText.includes('[NEED_ADMIN]')) {
-        const mention = config.adminRoleId ? `<@&${config.adminRoleId}>` : '@here';
+        const mention = config.adminRoleId ? `<@&${config.adminRoleId}>` : 'الإدارة';
         await message.reply(`المعذرة، هذا الموضوع يحتاج متابعة من الإدارة، ${mention} يفيدونك إن شاء الله.`);
       } else {
         await message.reply(replyText);
       }
     } catch (error) {
       console.error('AI Error:', error);
-      const mention = config.adminRoleId ? `<@&${config.adminRoleId}>` : '@here';
+      const mention = config.adminRoleId ? `<@&${config.adminRoleId}>` : 'الإدارة';
       await message.reply(`واجهت مشكلة بسيطة في الرد التلقائي، ${mention} بيساعدونك حالاً.`);
     }
   }
-});
-
 // التعامل مع أزرار فتح وإغلاق التذاكر
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isButton()) return;
