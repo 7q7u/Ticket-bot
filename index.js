@@ -40,10 +40,30 @@ function saveMemory(mem) {
   fs.writeFileSync(memoryPath, JSON.stringify(trimmed, null, 2), 'utf8');
 }
 
-// دالة سريعة جداً ومجانية تستدعي Groq API (بدون مكتبات إضافية)
+// دالة سريعة جداً ومجانية تستدعي Groq API وتختار أفضل موديل شغال تلقائياً
 async function askAI(systemPrompt, historyMessages) {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) throw new Error('GROQ_API_KEY غير موجود في Environment Variables!');
+
+  // جلب قائمة الموديلات المتاحة في حسابك تلقائياً
+  const modelsRes = await fetch('https://api.groq.com/openai/v1/models', {
+    headers: { 'Authorization': `Bearer ${apiKey}` }
+  });
+  if (!modelsRes.ok) {
+    throw new Error(`فشل جلب الموديلات من Groq: ${modelsRes.status}`);
+  }
+  const modelsData = await modelsRes.json();
+  const availableModels = (modelsData.data || [])
+    .map(m => m.id)
+    .filter(id => !id.includes('whisper') && !id.includes('tts') && !id.includes('guard'));
+
+  // ترتيب الأفضل فالأقل
+  const preferred = availableModels.find(id => id.includes('llama') && id.includes('70b'))
+    || availableModels.find(id => id.includes('llama'))
+    || availableModels.find(id => id.includes('mixtral') || id.includes('gemma') || id.includes('qwen'))
+    || availableModels[0];
+
+  if (!preferred) throw new Error('ما فيه أي موديل متاح في حساب Groq!');
 
   const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
@@ -52,7 +72,7 @@ async function askAI(systemPrompt, historyMessages) {
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
-      model: 'llama-3.3-70b-versatile',
+      model: preferred,
       messages: [
         { role: 'system', content: systemPrompt },
         ...historyMessages
@@ -64,7 +84,7 @@ async function askAI(systemPrompt, historyMessages) {
 
   if (!response.ok) {
     const errText = await response.text();
-    throw new Error(`Groq Error ${response.status}: ${errText}`);
+    throw new Error(`Groq Error ${response.status} (${preferred}): ${errText}`);
   }
 
   const data = await response.json();
