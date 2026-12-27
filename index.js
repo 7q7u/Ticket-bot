@@ -357,14 +357,18 @@ client.on('messageCreate', async (message) => {
 
     const replyText = await askAI(fullSystemPrompt, historyMessages, 450, 0.55);
 
-    if (!replyText || replyText.includes('[NEED_ADMIN]')) {
+    const adminMsg = 'المعذرة، هذا الموضوع يحتاج متابعة وصلاحيات من الإدارة، بيفيدونك إن شاء الله.';
+    const alreadySentAdmin = fetchedMessages.some(m => m.author.bot && m.content.includes('صلاحيات من الإدارة'));
+
+    if (!replyText || (replyText.includes('[NEED_ADMIN]') && !alreadySentAdmin)) {
       await message.reply({
-        content: 'المعذرة، هذا الموضوع يحتاج متابعة وصلاحيات من الإدارة، بيفيدونك إن شاء الله.',
+        content: adminMsg,
         allowedMentions: { parse: [], repliedUser: false }
       });
     } else {
+      const cleanReply = replyText.replace(/\[NEED_ADMIN\]/g, '').trim();
       await message.reply({
-        content: replyText,
+        content: cleanReply || 'ابشر، الإدارة بتتابع معك هنا إن شاء الله.',
         allowedMentions: { parse: [], repliedUser: false }
       });
     }
