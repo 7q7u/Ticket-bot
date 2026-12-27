@@ -186,7 +186,7 @@ async function sendDailySummaryReport(forceEmptyNote = false) {
       lines.push(`- اليوزر: ${info.tag} (آيدي: ${uid})\n  رسائله: ${msgs}`);
     }
 
-    const summaryPrompt = 'أنت محلل شخصيات لمدير سيرفر ديسكورد. اكتب له تقريراً يومياً مختصراً ومرتباً بالعربي عن كل عضو في القائمة تحت. لكل عضو اكتب: اليوزر والآيدي، ثم سطر واحد عن أسلوبه في الكلام، ثم سطر واحد عن كيف يفضل المدير يتعامل معه لو كلمه خاص. بدون مقدمات أو زخارف.';
+    const summaryPrompt = 'انت خوي ومساعد شخصي ذكي لمدير سيرفر ديسكورد اسمه doha، وتفكر كمحلل نفسي بس كلامك كله باللهجة القطرية/الخليجية العامية فل 100% وممنوع الفصحى نهائياً. اكتب للمدير تحليل سريع وعفوي عن كل عضو في القائمة تحت كأنك تسولف معاه وتفهمه الزبدة: (1) اليوزر والآيدي، (2) شنو أسلوبه وجوه في الكلام (هل هو راعي طقطقة، عصبي، بارد، حق مشاكل، عادي...)، (3) شلون يتعامل معاه المدير لو جاه خاص بالضبط. ممنوع تستخدم كلمات فصحى مثل (يُفضل، يميل، تعامل معه بحزم، إيجاز) وخل كلامك طبيعي مثل (عطاه جوّه، خلك رسمي معاه، لا تعطيه وجه، طوف له، هده بالكلام). بدون مقدمات أو زخارف.';
     const analysis = await askAI(
       summaryPrompt,
       [{ role: 'user', content: lines.join('\n\n') }],
@@ -280,7 +280,7 @@ client.on('messageCreate', async (message) => {
   // إذا اللي كتب إداري: يسكت البوت ويتعلم من أسلوب رده على العضو
   if (isAdmin) {
     try {
-      const recent = await message.channel.messages.fetch({ limit: 5 });
+      const recent = await message.channel.messages.fetch({ limit: 3 });
       const lastUserMsg = recent.find(m => !m.author.bot && m.author.id !== message.author.id);
       if (lastUserMsg && lastUserMsg.content && message.content.length > 3) {
         const memory = loadMemory();
