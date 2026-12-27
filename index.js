@@ -10,7 +10,6 @@ const {
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { GoogleGenAI } = require('@google/genai');
 
 // ملفات الإعدادات وذاكرة التعلم
 const configPath = path.join(__dirname, 'config.json');
@@ -41,28 +40,35 @@ function saveMemory(mem) {
   fs.writeFileSync(memoryPath, JSON.stringify(trimmed, null, 2), 'utf8');
 }
 
-// إعداد الذكاء الاصطناعي (Gemini)
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+// دالة سريعة جداً ومجانية تستدعي Groq API (بدون مكتبات إضافية)
+async function askAI(systemPrompt, historyMessages) {
+  const apiKey = process.env.GROQ_API_KEY;
+  if (!apiKey) throw new Error('GROQ_API_KEY غير موجود في Environment Variables!');
 
-// دالة ذكية تستدعي Gemini مع موديل احتياطي إذا هنق الأول
-async function askGemini(prompt) {
-  const modelsToTry = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
-  let lastError = null;
-  for (const modelName of modelsToTry) {
-    try {
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: prompt,
-      });
-      if (response && response.text && response.text.trim()) {
-        return response.text.trim();
-      }
-    } catch (err) {
-      lastError = err;
-      console.error(`فشل الموديل ${modelName}:`, err.message || err);
-    }
+  const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${apiKey}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      model: 'llama-3.3-70b-versatile',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        ...historyMessages
+      ],
+      temperature: 0.7,
+      max_tokens: 300
+    })
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Groq Error ${response.status}: ${errText}`);
   }
-  throw lastError || new Error('كل الموديلات فشلت');
+
+  const data = await response.json();
+  return data.choices?.[0]?.message?.content?.trim() || '';
 }
 
 // إعداد بوت ديسكورد
@@ -78,7 +84,7 @@ const client = new Client({
 process.on('unhandledRejection', (reason) => console.error('Unhandled Rejection:', reason));
 process.on('uncaughtException', (err) => console.error('Uncaught Exception:', err));
 
-client.once('ready', () => {
+client.once('clientReady', () => {
   console.log(`✅ بوت سيرفر doha شغال وجاهز باسم: ${client.user.tag}`);
 });
 
@@ -151,12 +157,15 @@ client.on('messageCreate', async (message) => {
 
       await message.channel.sendTyping();
 
-      // تحويل Collection إلى Array عشان .slice() يشتغل بدون أي خطأ
-      const historyText = Array.from(fetchedMessages.values())
+      // تحويل آخر 8 رسائل لسياق يفهمه الذكاء الاصطناعي
+      const historyMessages = Array.from(fetchedMessages.values())
         .reverse()
         .slice(-8)
-        .map(m => `${m.author.bot ? 'البوت' : 'العضو'}: ${m.content}`)
-        .join('\n');
+        .filter(m => m.content && m.content.trim().length > 0)
+        .map(m => ({
+          role: m.author.bot ? 'assistant' : 'user',
+          content: m.content
+        }));
 
       // تجهيز أمثلة التعلم من التكتات السابقة
       const memory = loadMemory();
@@ -165,12 +174,13 @@ client.on('messageCreate', async (message) => {
           memory.slice(-10).map(item => `العضو: ${item.q}\nرد الإدارة: ${item.a}`).join('\n---\n')
         : '';
 
-      const systemText = config.aiSystemPrompt || 'أنت مساعد دعم فني ذكي وودود في سيرفر ديسكورد اسمه doha. رد باللهجة الخليجية/العربية البسيطة وبشكل مباشر.';
-      const prompt = `${systemText}${learnedText}\n\nسياق المحادثة الحالية:\n${historyText}\n\nتعليمات مهمة:\n- رد على آخر رسالة للعضو بشكل طبيعي ومباشر بدون أي منشن أو مربعات أو تنسيق.\n- إذا العضو يسولف أو يسأل سؤال عام (مثل كيف حالك أو هلا أو شحالك)، رد عليه بلطافة وبطبيعية.\n- لا تكتب [NEED_ADMIN] إلا إذا الموضوع مستحيل ينحل بدون صلاحيات إدارة (مثل فك باند أو مشكلة مالية).\nردك:`;
+      const systemText = config.aiSystemPrompt || 'انت عضو من طاقم الدعم الفني في سيرفر ديسكورد عام اسمه doha. تكلم بشكل طبيعي وبسيط باللهجة الخليجية/القطرية الخفيفة كأنك إنسان حقيقي مو بوت. ردودك مختصرة ومباشرة وودية، بدون زخارف أو منشن. لا تكتب [NEED_ADMIN] إلا إذا الموضوع مستحيل ينحل بدون صلاحيات إدارة (مثل فك باند، شكوى رسمية، طلب شراكة).';
 
-      const replyText = await askGemini(prompt);
+      const fullSystemPrompt = `${systemText}${learnedText}\n\nتعليمات حاسمة: رد مباشرة بدون أي منشن أو تنسيق أو علامات غريبة.`;
 
-      if (replyText.includes('[NEED_ADMIN]')) {
+      const replyText = await askAI(fullSystemPrompt, historyMessages);
+
+      if (!replyText || replyText.includes('[NEED_ADMIN]')) {
         await message.reply({
           content: 'المعذرة، هذا الموضوع يحتاج متابعة من الإدارة، بيفيدونك إن شاء الله.',
           allowedMentions: { parse: [], repliedUser: false }
@@ -182,7 +192,7 @@ client.on('messageCreate', async (message) => {
         });
       }
     } catch (error) {
-      console.error('AI Error details:', error);
+      console.error('AI Error details:', error.message || error);
       await message.reply({
         content: 'هلا بك، لحظات وبيرد عليك الدعم الفني وبيفيدك إن شاء الله.',
         allowedMentions: { parse: [], repliedUser: false }
