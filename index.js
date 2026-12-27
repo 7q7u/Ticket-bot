@@ -73,8 +73,10 @@ client.on('messageCreate', async (message) => {
     await message.reply({ content: config.autoReplies[msgLower], allowedMentions: { repliedUser: false } });
     return;
   }
+
   // تشغيل الـ AI داخل رومات التذاكر فقط
   if (message.channel.name && message.channel.name.startsWith('ticket-')) {
+    // إذا اللي كتب إداري -> يسكت البوت
     if (config.adminRoleId && message.member.roles.cache.has(config.adminRoleId)) return;
 
     try {
@@ -104,17 +106,26 @@ client.on('messageCreate', async (message) => {
 
       const replyText = response.text ? response.text.trim() : '';
       if (!replyText || replyText.includes('[NEED_ADMIN]')) {
-        const mention = config.adminRoleId ? `<@&${config.adminRoleId}>` : 'الإدارة';
-        await message.reply(`المعذرة، هذا الموضوع يحتاج متابعة من الإدارة، ${mention} يفيدونك إن شاء الله.`);
+        await message.reply({
+          content: 'المعذرة، هذا الموضوع يحتاج متابعة من الإدارة، بيفيدونك إن شاء الله.',
+          allowedMentions: { parse: [] }
+        });
       } else {
-        await message.reply(replyText);
+        await message.reply({
+          content: replyText,
+          allowedMentions: { parse: [] }
+        });
       }
     } catch (error) {
       console.error('AI Error:', error);
-      const mention = config.adminRoleId ? `<@&${config.adminRoleId}>` : 'الإدارة';
-      await message.reply(`واجهت مشكلة بسيطة في الرد التلقائي، ${mention} بيساعدونك حالاً.`);
+      await message.reply({
+        content: 'واجهت مشكلة بسيطة في الرد التلقائي، الإدارة بيساعدونك حالاً.',
+        allowedMentions: { parse: [] }
+      });
     }
   }
+});
+
 // التعامل مع أزرار فتح وإغلاق التذاكر
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isButton()) return;
@@ -122,10 +133,7 @@ client.on('interactionCreate', async (interaction) => {
 
   if (interaction.customId === 'open_ticket') {
     await interaction.deferReply({ ephemeral: true });
-    const channelName = `ticket-${interaction.user.username.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-    const existing = interaction.guild.channels.cache.find(c => c.name === channelName);
-    if (existing) {
-      return interaction.editReply(`عندك تذكرة مفتوحة بالفعل: ${existing}`);
+    const channelName = `ticket-${interaction.user.username.toLowerCase().replace(/[^a-z0-9]/g, '')}`; const existing = interaction.guild.channels.cache.find(c => c.name === channelName); if (existing) { return interaction.editReply(`عندك تذكرة مفتوحة بالفعل: ${existing}`);
     }
 
     try {
@@ -155,11 +163,7 @@ client.on('interactionCreate', async (interaction) => {
       );
 
       await ticketChannel.send({
-        content: `حياك الله ${interaction.user} في تذاكر سيرفر doha، اكتب مشكلتك أو استفسارك هنا وبيرد عليك الدعم الذكي مباشرة.`,
-        components: [closeRow]
-      });
-
-      await interaction.editReply(`تم فتح تذكرتك بنجاح: ${ticketChannel}`);
+        content: `حياك الله ${interaction.user} في تذاكر سيرفر doha، اكتب مشكلتك أو استفسارك هنا وبيرد عليك الدعم الذكي مباشرة.`, components: [closeRow] });  await interaction.editReply(`تم فتح تذكرتك بنجاح: ${ticketChannel}`);
     } catch (err) {
       console.error(err);
       await interaction.editReply('صار خطأ أثناء فتح التذكرة، تأكد من صلاحيات البوت.');
@@ -184,7 +188,7 @@ app.get('/ping', (req, res) => res.send('doha bot is alive!'));
 app.get('/', (req, res) => {
   const config = loadConfig();
   const autoRepliesText = Object.entries(config.autoReplies || {})
-    .map(([k, v]) => `${k} = ${v}`)
+    .map(([k, v]) => `${k} =${v}`)
     .join('\n');
 
   res.send(`
@@ -197,58 +201,4 @@ app.get('/', (req, res) => {
         body { font-family: Arial, sans-serif; background: #1e1f22; color: #fff; padding: 20px; max-width: 700px; margin: auto; }
         h2 { color: #5865f2; }
         label { display: block; margin-top: 15px; font-weight: bold; }
-        input, textarea { width: 100%; padding: 10px; margin-top: 5px; background: #2b2d31; color: #fff; border: 1px solid #4e5058; border-radius: 5px; box-sizing: border-box; }
-        button { margin-top: 20px; padding: 12px 25px; background: #5865f2; color: #fff; border: none; border-radius: 5px; cursor: pointer; font-size: 16px; }
-        button:hover { background: #4752c4; }
-        .note { font-size: 12px; color: #b5bac1; }
-      </style>
-    </head>
-    <body>
-      <h2>لوحة تحكم بوت التذاكر والذكاء الاصطناعي - سيرفر doha</h2>
-      <form method="POST" action="/save">
-        <label>آيدي رول الإدارة (Admin Role ID):</label>
-        <input type="text" name="adminRoleId" value="${config.adminRoleId || ''}" placeholder="مثال: 123456789012345678">
-        <label>آيدي الكاتيجوري للتذاكر (Category ID):</label>
-        <input type="text" name="ticketCategoryId" value="${config.ticketCategoryId || ''}" placeholder="اختياري">
-        <label>تعليمات الذكاء الاصطناعي (شخصية البوت):</label>
-        <textarea name="aiSystemPrompt" rows="5">${config.aiSystemPrompt || ''}</textarea>
-        <label>الردود التلقائية (كل سطر: الكلمة = الرد):</label>
-        <textarea name="autoReplies" rows="6">${autoRepliesText}</textarea>
-        <span class="note">مثال: السلام = وعليكم السلام حياك الله</span>
-        <br>
-        <button type="submit">حفظ التعديلات فوراً</button>
-      </form>
-    </body>
-    </html>
-  `);
-});
-
-app.post('/save', (req, res) => {
-  const newAutoReplies = {};
-  const lines = (req.body.autoReplies || '').split('\n');
-  for (const line of lines) {
-    const [key, ...valParts] = line.split('=');
-    if (key && valParts.length > 0) {
-      newAutoReplies[key.trim().toLowerCase()] = valParts.join('=').trim();
-    }
-  }
-  saveConfig({
-    adminRoleId: (req.body.adminRoleId || '').trim(),
-    ticketCategoryId: (req.body.ticketCategoryId || '').trim(),
-    aiSystemPrompt: (req.body.aiSystemPrompt || '').trim(),
-    autoReplies: newAutoReplies
-  });
-  res.send('<script>alert("تم حفظ التعديلات بنجاح!"); window.location="/";</script>');
-});
-
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`🌐 لوحة تحكم doha شغالة على البورت ${PORT}`));
-
-const token = process.env.DISCORD_TOKEN || process.env.TOKEN;
-if (!token) {
-  console.error('❌ خطأ: التوكن غير موجود في Environment Variables!');
-} else {
-  client.login(token)
-    .then(() => console.log('✅ ONLINE! البوت اشتغل تمام'))
-    .catch(err => console.error('❌ ERROR في تسجيل الدخول:', err));
-}
+        input, textarea { width: 100%; padding: 10px; margin-top: 5px; background: #2b2d31; color: #fff;
