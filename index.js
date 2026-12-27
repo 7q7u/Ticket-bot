@@ -37,7 +37,6 @@ function loadMemory() {
   }
 }
 function saveMemory(mem) {
-  // يحتفظ بآخر 20 مثال من تعامل الإدارة عشان يتعلم منهم بدون ما يثقل
   const trimmed = mem.slice(-20);
   fs.writeFileSync(memoryPath, JSON.stringify(trimmed, null, 2), 'utf8');
 }
@@ -119,7 +118,7 @@ client.on('messageCreate', async (message) => {
   if (message.channel.name && message.channel.name.startsWith('ticket-')) {
     const isAdmin = config.adminRoleId && message.member.roles.cache.has(config.adminRoleId);
 
-    // إذا اللي كتب إداري: يسكت البوت ويتعلم من أسلوب رده على العضو!
+    // إذا اللي كتب إداري: يسكت البوت ويتعلم من أسلوب رده على العضو
     if (isAdmin) {
       try {
         const recent = await message.channel.messages.fetch({ limit: 5 });
@@ -152,8 +151,8 @@ client.on('messageCreate', async (message) => {
 
       await message.channel.sendTyping();
 
-      // تجهيز سياق المحادثة الحالية
-      const historyText = fetchedMessages
+      // تحويل Collection إلى Array عشان .slice() يشتغل بدون أي خطأ
+      const historyText = Array.from(fetchedMessages.values())
         .reverse()
         .slice(-8)
         .map(m => `${m.author.bot ? 'البوت' : 'العضو'}: ${m.content}`)
@@ -167,7 +166,7 @@ client.on('messageCreate', async (message) => {
         : '';
 
       const systemText = config.aiSystemPrompt || 'أنت مساعد دعم فني ذكي وودود في سيرفر ديسكورد اسمه doha. رد باللهجة الخليجية/العربية البسيطة وبشكل مباشر.';
-      const prompt = `${systemText}${learnedText}\n\nسياق المحادثة الحالية:\n${historyText}\n\nتعليمات مهمة:\n- رد على آخر رسالة للعضو بشكل طبيعي ومباشر بدون أي منشن أو مربعات أو تنسيق.\n- إذا العضو يسولف أو يسأل سؤال عام (مثل كيف حالك أو السلام)، رد عليه بلطافة.\n- لا تكتب [NEED_ADMIN] إلا إذا الموضوع مستحيل ينحل بدون صلاحيات إدارة (مثل فك باند أو مشكلة مالية).\nردك:`;
+      const prompt = `${systemText}${learnedText}\n\nسياق المحادثة الحالية:\n${historyText}\n\nتعليمات مهمة:\n- رد على آخر رسالة للعضو بشكل طبيعي ومباشر بدون أي منشن أو مربعات أو تنسيق.\n- إذا العضو يسولف أو يسأل سؤال عام (مثل كيف حالك أو هلا أو شحالك)، رد عليه بلطافة وبطبيعية.\n- لا تكتب [NEED_ADMIN] إلا إذا الموضوع مستحيل ينحل بدون صلاحيات إدارة (مثل فك باند أو مشكلة مالية).\nردك:`;
 
       const replyText = await askGemini(prompt);
 
@@ -184,7 +183,6 @@ client.on('messageCreate', async (message) => {
       }
     } catch (error) {
       console.error('AI Error details:', error);
-      // بدل ما يرد "واجهت مشكلة" على طول، يرد رد عام محترم بدون إزعاج
       await message.reply({
         content: 'هلا بك، لحظات وبيرد عليك الدعم الفني وبيفيدك إن شاء الله.',
         allowedMentions: { parse: [], repliedUser: false }
