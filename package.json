@@ -1,0 +1,15 @@
+{
+  "name": "discord-gemini-bot",
+  "version": "1.0.0",
+  "description": "Discord bot with Gemini API",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@google/genai": "latest",
+    "discord.js": "latest",
+    "express": "latest",
+    "dotenv": "latest"
+  }
+}
