@@ -350,28 +350,19 @@ client.on('messageCreate', async (message) => {
 1. افهم السياق كامل واقرأ كل الرسايل اللي فوق، ولا تكرر أي سؤال قد سألته قبل أبداً.
 2. رد بنفس لغة ولهجة العضو (خليجي/قطري طبيعي، أو إنجليزي لو كتب إنجليزي) ورد على قد الكلام اللي جاك بذكاء ووضوح.
 3. لو العضو قال عنده مشكلة (في ديسكورد، صلاحيات، روم، بوت، بي سي، صوت، حساب، إلخ): لا تصرفه! اسأله عن التفاصيل المهمة أو عطّه الحل خطوة بخطوة وكمّل معاه لين تنحل المشكلة.
-4. لو العضو قال "أبي أشتكي" أو عندي شكوى، لا تكتب [NEED_ADMIN] فوراً! أول شي اسمع منه: على منو الشكوى وش اللي صار وإذا عنده دليل (صور أو كلام)، وخلّه يكتب كل التفاصيل عشان الإدارة لما تدخل تلقى كل شي جاهز، وبعد ما يخلص شرحه بالكامل تقدر تكتب [NEED_ADMIN].
+4. لو العضو قال "أبي أشتكي" أو عندي شكوى، اسمع منه التفاصيل أول: على منو الشكوى وش اللي صار وإذا عنده دليل، وخلّه يكتب كل شي عشان الإدارة لما تدخل تلقى الموضوع جاهز. ممنوع ترد بجمل مكررة أو جاهزة، سولف معاه طبيعي ورد على قد كلامه.
 5. بدون أي منشن نهائياً، وبدون مجاملات مبالغ فيها أو كلام ماله دخل بالموضوع.`;
 
     const fullSystemPrompt = `${basePrompt}${learnedText}${userStyleText}`;
 
     const replyText = await askAI(fullSystemPrompt, historyMessages, 450, 0.55);
+    const cleanReply = (replyText || '').replace(/\[NEED_ADMIN\]/g, '').trim();
+    if (!cleanReply) return;
 
-    const adminMsg = 'المعذرة، هذا الموضوع يحتاج متابعة وصلاحيات من الإدارة، بيفيدونك إن شاء الله.';
-    const alreadySentAdmin = fetchedMessages.some(m => m.author.bot && m.content.includes('صلاحيات من الإدارة'));
-
-    if (!replyText || (replyText.includes('[NEED_ADMIN]') && !alreadySentAdmin)) {
-      await message.reply({
-        content: adminMsg,
-        allowedMentions: { parse: [], repliedUser: false }
-      });
-    } else {
-      const cleanReply = replyText.replace(/\[NEED_ADMIN\]/g, '').trim();
-      await message.reply({
-        content: cleanReply || 'ابشر، الإدارة بتتابع معك هنا إن شاء الله.',
-        allowedMentions: { parse: [], repliedUser: false }
-      });
-    }
+    await message.reply({
+      content: cleanReply,
+      allowedMentions: { parse: [], repliedUser: false }
+    });
   } catch (error) {
     console.error('AI Error details:', error.message || error);
     await message.reply({
