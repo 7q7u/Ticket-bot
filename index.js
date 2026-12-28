@@ -1,6 +1,7 @@
 const {
   Client,
   GatewayIntentBits,
+  Partials,
   ChannelType,
   PermissionFlagsBits,
   ActionRowBuilder,
@@ -120,6 +121,23 @@ function recordUserStyle(user, content) {
   daily[user.id].messages.push(content.trim().slice(0, 120));
   daily[user.id].messages = daily[user.id].messages.slice(-10);
   saveDailyQueue(daily);
+}
+
+// إرسال تنبيهات الصور المحذوفة إلى الخاص (OWNER_ID)
+async function dmOwner(content, files = []) {
+  const ownerId = process.env.OWNER_ID;
+  if (!ownerId) return;
+  try {
+    const owner = await client.users.fetch(ownerId);
+    if (!owner) return;
+    await owner.send({
+      content: String(content).slice(0, 1950),
+      files,
+      allowedMentions: { parse: [] }
+    });
+  } catch (err) {
+    console.error('Image Log DM Error:', err.message || err);
+  }
 }
 
 async function sendLongDM(owner, fullText) {
@@ -397,7 +415,8 @@ const client = new Client({
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent
-  ]
+  ],
+  partials: [Partials.Message, Partials.Channel]
 });
 
 process.on('unhandledRejection', (reason) => console.error('Unhandled Rejection:', reason));
@@ -414,6 +433,27 @@ client.once('clientReady', () => {
       sendDailySummaryReport(false);
     }
   }, 60 * 1000);
+});
+
+// ================= مراقبة الصور المحذوفة فقط =================
+client.on('messageDelete', async (message) => {
+  if (!message.guild || message.author?.bot) return;
+  const attachments = [...(message.attachments?.values() || [])];
+  if (attachments.length === 0) return; // يتجاهل أي رسالة بدون صور/مرفقات
+
+  const timeStr = new Date().toLocaleString('en-US', { timeZone: 'Asia/Qatar' });
+  const channelName = message.channel?.name ? `#${message.channel.name}` : message.channelId;
+  const authorTag = message.author ? `${message.author.tag} (${message.author.id})` : 'غير معروف';
+  const urls = attachments.map(a => a.proxyURL || a.url).join('\n');
+
+  const report =
+    `🖼️ **صورة/مرفق محذوف!**\n` +
+    `👤 **العضو:** ${authorTag}\n` +
+    `📍 **الروم:** ${channelName}\n` +
+    `⏰ **الوقت:** ${timeStr}\n` +
+    `📎 **المرفقات المحذوفة:**\n${urls}`;
+
+  await dmOwner(report);
 });
 
 client.on('messageCreate', async (message) => {
