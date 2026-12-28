@@ -1,453 +1,46 @@
-const {
-  Client,
-  GatewayIntentBits,
-  ChannelType,
-  PermissionFlagsBits,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  AttachmentBuilder
-} = require('discord.js');
-const express = require('express');
-const fs = require('fs');
-const path = require('path');
-
-// آيديات افتراضية (تقدر تغيرها من الموقع الخاص فيك)
-const DEFAULT_STAFF_CHANNEL_ID = '1586054550601732290';
-const DEFAULT_STAFF_ROLE_ID = '1586054395408154727';
-
-// كلمة سر الموقع الخاص فيك (يفضل تحطها في Render باسم DASHBOARD_PASSWORD)
-const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD; // لازم تحطها في Render
-const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const staffTickets = new Set();
-
-// ملفات الإعدادات والذاكرة
-const configPath = path.join(__dirname, 'config.json');
-
-let availableModelsCache = [];
-let exhaustedModels = new Set();
-
-// تخزين مؤقتات الدقيقتين للتكتات المفتوحة (عشان ما يتكرر التنبيه أو ينلغي لو دخل إداري)
-const ticketWaitTimers = new Map();
-const ticketNotifiedSet = new Set();
-
-// النصوص الافتراضية
-const DEFAULT_PARTNER_TEXT = `**                              [  𝐃𝐨𝐡𝐚  ](https://discord.gg/doh) **        
-
--# _ _      ⠀ ⠀ . ⠀   fragrant .      diffuse.
-  
-_ _ ⠀ ⠀⁀➴   luxurious 
-.𖥔 ݁ ˖ ✦ ‧₊˚ ⋅      .𖥔 ݁ ˖ ✦‧₊˚‧₊˚ ⋅    .𖥔 ݁  ✦ ‧₊˚ ⋅
-                             ⁀➴  elegant 
-⠀ִֶָ. ..𓂃 ࣪ ִֶָ🪽་༘࿐..𓂃࿐⠀ִֶָ. ..𓂃 ࣪ ִֶָ🪽་༘𓂃                                                                             
-                              visit us  
-
-
-||@everyone ||`;
-
-const DEFAULT_COMPLAINT_TEMPLATE = `شكوى 
-
-منشن الشخص :
-
-سبب الشكوى : 
-
-هل يوجد دليل ؟ :`;
-
-const DEFAULT_STAFF_APP_TEMPLATE = `نموذج تقديم على الاداره
-
-اسمك : 
-
-عمرك : 
-
-هل سبق دخلت اداره في سيرفر اخر ؟ :
-
-يرجى وضع التاق للقبول النهائي 
-
-وقرائه القوانين والالتزام بها`;
-
-function loadJSON(filePath, fallback) {
-  try {
-    if (!fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return fallback;
-  }
-}
-function saveJSON(filePath, data) {
-  try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
-  } catch (err) {
-    console.error(`خطأ في حفظ ${filePath}:`, err.message);
-  }
-}
-
-function getDefaultConfig() {
-  return {
-    aiEnabled: true,
-    waitAlertEnabled: true,
-    waitAlertMinutes: 2,
-    staffChannelId: DEFAULT_STAFF_CHANNEL_ID,
-    adminRoleId: DEFAULT_STAFF_ROLE_ID,
-    ticketCategoryId: '',
-    partnerText: DEFAULT_PARTNER_TEXT,
-    complaintTemplate: DEFAULT_COMPLAINT_TEMPLATE,
-    staffAppTemplate: DEFAULT_STAFF_APP_TEMPLATE,
-    aiSystemPrompt: '',
-    autoReplies: {}
-  };
-}
-
-function loadConfig() {
-  const defaults = getDefaultConfig();
-  const saved = loadJSON(configPath, {});
-  return { ...defaults, ...saved };
-}
-function saveConfig(newConfig) {
-  saveJSON(configPath, newConfig);
-}
-
-// استدعاء رتبة الستاف في روم الإدارة
-async function notifyStaff(guild, ticketChannel, user, reasonText, isWaitAlert = false) {
-  try {
-    const config = loadConfig();
-    const channelId = config.staffChannelId || DEFAULT_STAFF_CHANNEL_ID;
-    const roleId = config.adminRoleId || DEFAULT_STAFF_ROLE_ID;
-
-    const staffChannel = await guild.channels.fetch(channelId).catch(() => null);
-    if (!staffChannel) {
-      console.warn('⚠️ ما لقيت روم الإدارة بالآيدي:', channelId);
-      return;
-    }
-
-    const content = isWaitAlert
-      ? `<@&${roleId}>\n⏳ **تنبيه قائمة الانتظار**\nفي شخص في قائمة الانتظار بالتذكرة: ${ticketChannel}\n👤 **العضو:** ${user.tag}\n⏰ **المدة:** أكثر من ${config.waitAlertMinutes || 2} دقيقة بدون دخول إداري\nيرجى استلام التكت والتعامل معاه.`
-      : `<@&${roleId}>\n📌 **استدعاء للتذكرة:** ${ticketChannel}\n👤 **العضو:** ${user.tag}\n📝 **السبب:** ${reasonText}`;
-
-    await staffChannel.send({
-      content,
-      allowedMentions: { roles: [roleId] }
-    });
-  } catch (err) {
-    console.error('Staff Notify Error:', err.message || err);
-  }
-}
-
-// جدولة تنبيه الدقيقتين للتكت
-function scheduleWaitAlert(guild, ticketChannel, user) {
-  const config = loadConfig();
-  if (!config.waitAlertEnabled) return;
-  if (ticketNotifiedSet.has(ticketChannel.id) || ticketWaitTimers.has(ticketChannel.id)) return;
-
-  const waitMs = Math.max(1, Number(config.waitAlertMinutes || 2)) * 60 * 1000;
-  const timer = setTimeout(async () => {
-    ticketWaitTimers.delete(ticketChannel.id);
-    if (ticketNotifiedSet.has(ticketChannel.id)) return;
-
-    // تأكد إن التكت للحين موجود
-    const stillExists = await guild.channels.fetch(ticketChannel.id).catch(() => null);
-    if (!stillExists) return;
-
-    // تأكد إنه ما دخل شخص ثاني غير صاحب التكت
-    const recent = await stillExists.messages.fetch({ limit: 15 }).catch(() => null);
-    if (recent) {
-      const humans = new Set(Array.from(recent.values()).filter(m => !m.author.bot).map(m => m.author.id));
-      if (humans.size >= 2) return;
-    }
-
-    ticketNotifiedSet.add(ticketChannel.id);
-    await notifyStaff(guild, stillExists, user, 'في قائمة الانتظار', true);
-  }, waitMs);
-
-  ticketWaitTimers.set(ticketChannel.id, timer);
-}
-
-// إلغاء تنبيه الانتظار لو دخل إداري أو انقفل التكت
-function cancelWaitAlert(channelId) {
-  const timer = ticketWaitTimers.get(channelId);
-  if (timer) {
-    clearTimeout(timer);
-    ticketWaitTimers.delete(channelId);
-  }
-}
-
-// جلب وتخزين كل رسائل التكت وإرسالها لروم ticket-log قبل الحذف
-async function sendTicketTranscript(channel, deletedByUser) {
-  try {
-    const logChannel = channel.guild.channels.cache.find(
-      c => c.name.toLowerCase() === 'ticket-log' && c.type === ChannelType.GuildText
-    );
-    if (!logChannel) {
-      console.warn('⚠️ ما لقيت روم اسمه ticket-log عشان أرسل السجل!');
-      return false;
-    }
-
-    let allMessages = [];
-    let lastId;
-    while (true) {
-      const options = { limit: 100 };
-      if (lastId) options.before = lastId;
-      const fetched = await channel.messages.fetch(options);
-      if (fetched.size === 0) break;
-      allMessages.push(...fetched.values());
-      lastId = fetched.last().id;
-      if (allMessages.length >= 1000) break;
-    }
-
-    allMessages.reverse();
-
-    const lines = [
-      `====================================`,
-      `سجل التذكرة: #${channel.name}`,
-      `انحذفت بواسطة: ${deletedByUser.tag} (${deletedByUser.id})`,
-      `عدد الرسائل: ${allMessages.length}`,
-      `التاريخ: ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Qatar' })}`,
-      `====================================\n`
-    ];
-
-    for (const msg of allMessages) {
-      const time = new Date(msg.createdTimestamp).toLocaleString('en-US', { timeZone: 'Asia/Qatar' });
-      const content = msg.content || '';
-      const attachments = msg.attachments.map(a => a.url).join(' ');
-      lines.push(`[${time}] ${msg.author.tag}: ${content} ${attachments}`.trim());
-    }
-
-    const buffer = Buffer.from(lines.join('\n'), 'utf8');
-    const attachment = new AttachmentBuilder(buffer, { name: `${channel.name}-transcript.txt` });
-
-    await logChannel.send({
-      content: `📄 **تم حذف التذكرة:** \`#${channel.name}\`\n👤 **بواسطة:** ${deletedByUser.tag}\n💬 **عدد الرسائل:** ${allMessages.length}`,
-      files: [attachment],
-      allowedMentions: { parse: [] }
-    });
-    return true;
-  } catch (err) {
-    console.error('Transcript Error:', err.message || err);
-    return false;
-  }
-}
-
-// ترتيب الموديلات بالأفضل في العربي واللهجة الخليجية (70b و qwen أولاً، 8b آخر شي)
-async function getAvailableModels(apiKey) {
-  if (availableModelsCache.length > 0) return availableModelsCache;
-
-  const modelsRes = await fetch('https://api.groq.com/openai/v1/models', {
-    headers: { 'Authorization': `Bearer ${apiKey}` }
-  });
-  if (!modelsRes.ok) {
-    throw new Error(`فشل جلب الموديلات من Groq: ${modelsRes.status}`);
-  }
-  const modelsData = await modelsRes.json();
-  const ids = (modelsData.data || [])
-    .map(m => m.id)
-    .filter(id => !id.includes('whisper') && !id.includes('tts') && !id.includes('guard') && !id.includes('orpheus'));
-
-  ids.sort((a, b) => {
-    const score = (id) => {
-      if (id.includes('llama') && id.includes('70b')) return 1;
-      if (id.includes('qwen')) return 2;
-      if (id.includes('mixtral') || id.includes('gemma')) return 3;
-      if (id.includes('llama') && id.includes('8b')) return 5;
-      return 4;
-    };
-    return score(a) - score(b);
-  });
-
-  availableModelsCache = ids;
-  console.log(`⚡ الموديلات الجاهزة: ${availableModelsCache.join(', ')}`);
-  return availableModelsCache;
-}
-
-// يقرأ الصور المرفقة ويضيفها لآخر رسالة للعضو (قراءة فقط)
-async function attachImages(message, history) {
-  const files = [...message.attachments.values()]
-    .filter(a => /^image\/(png|jpe?g|webp)/.test(a.contentType || '') && a.size <= 4 * 1024 * 1024)
-    .slice(0, 3);
-  const parts = [];
-  for (const file of files) {
-    try {
-      const res = await fetch(file.url, { signal: AbortSignal.timeout(8000) });
-      if (!res.ok) continue;
-      const data = Buffer.from(await res.arrayBuffer()).toString('base64');
-      parts.push({ type: 'image_url', image_url: { url: `data:${file.contentType.split(';')[0]};base64,${data}` } });
-    } catch (err) {
-      console.error('Image Error:', err.message);
-    }
-  }
-  if (!parts.length) return history;
-  const text = message.content.trim() || 'وش في الصورة؟';
-  const last = history.map(h => h.role).lastIndexOf('user');
-  const rest = last >= 0 ? history.filter((_, i) => i !== last) : history;
-  return [...rest, { role: 'user', content: [{ type: 'text', text }, ...parts] }];
-}
-
-// Groq أولاً، ولو تأخر أو فشل يبدل الموديل، وبعدها Gemini كاحتياط
-async function askAI(systemPrompt, historyMessages, maxTokens = 500, temperature = 0.7) {
-  const targets = [];
-  const hasImage = historyMessages.some(m => Array.isArray(m.content));
-  if (hasImage && !process.env.GEMINI_API_KEY) return 'ما أقدر أشوف الصور الحين، اكتب لي وش فيها.';
-  if (!hasImage && process.env.GROQ_API_KEY) {
-    const models = await getAvailableModels(process.env.GROQ_API_KEY).catch(e => { console.error(e.message); return []; });
-    for (const model of models.filter(m => !exhaustedModels.has(m)).slice(0, 3)) {
-      targets.push({ model, key: process.env.GROQ_API_KEY, url: 'https://api.groq.com/openai/v1/chat/completions' });
-    }
-  }
-  if (process.env.GEMINI_API_KEY) {
-    targets.push({ model: process.env.GEMINI_MODEL || 'gemini-3.8-flash', key: process.env.GEMINI_API_KEY, url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' });
-  }
-
-  for (const { model, key, url } of targets) {
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, messages: [{ role: 'system', content: systemPrompt }, ...historyMessages], temperature, ...(url.includes('google') ? { max_tokens: 2000, reasoning_effort: 'low' } : { max_tokens: maxTokens }) }),
-        signal: AbortSignal.timeout(hasImage ? 25000 : 8000)
-      });
-      if (response.status === 429) {
-        exhaustedModels.add(model);
-        setTimeout(() => exhaustedModels.delete(model), 5 * 60 * 1000);
-        continue;
-      }
-      if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
-      const data = await response.json();
-      const text = (data.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
-      if (text) return text.slice(0, 1900);
-    } catch (err) {
-      console.error(`خطأ مع الموديل ${model}:`, err.message);
-    }
-  }
-  return 'معليش، الضغط عالي الحين. جرّب بعد دقيقة، أو اكتب "ستاف" في تذكرتك.';
-}
-
-// سوالف برا التكتات (منشن أو رد على البوت)
-const cooldowns = new Map();
-async function chatOutsideTicket(message) {
-  const config = loadConfig();
-  if (!config.aiEnabled || !message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true })) return;
-  if (Date.now() - (cooldowns.get(message.author.id) || 0) < 4000) return;
-  cooldowns.set(message.author.id, Date.now());
-  try {
-    await message.channel.sendTyping();
-    const fetched = await message.channel.messages.fetch({ limit: 30 });
-    // بس رسائل هذا العضو وردود البوت عليه
-    const history = [...fetched.values()].reverse()
-      .filter(m => (m.content || m.attachments.size) && (m.author.id === message.author.id || (m.author.id === client.user.id && m.mentions.repliedUser?.id === message.author.id)))
-      .slice(-12)
-      .map(m => ({ role: m.author.id === client.user.id ? 'assistant' : 'user', content: m.content.replaceAll(`<@${client.user.id}>`, '').trim() || (m.attachments.size ? '[صورة]' : 'هلا') }));
-    const prompt = `انت بوت ذكي في سيرفر ديسكورد doha. تسولف بلهجة خليجية، وتساعد في أي سؤال بجواب واضح ومختصر. ما تعرف شي قل ما أدري. ارفض أي طلب غير أخلاقي.\n${config.aiSystemPrompt || ''}`;
-    await message.reply({ content: await askAI(prompt, await attachImages(message, history)), allowedMentions: { parse: [], repliedUser: false } });
-  } catch (err) {
-    console.error('Chat Error:', err.message || err);
-  }
-}
-
-// إعداد بوت ديسكورد
-const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent
-  ]
-});
-
-process.on('unhandledRejection', (reason) => console.error('Unhandled Rejection:', reason));
-process.on('uncaughtException', (err) => console.error('Uncaught Exception:', err));
-
-client.once('clientReady', () => {
-  console.log(`✅ بوت سيرفر doha الفخم شغال وجاهز باسم: ${client.user.tag}`);
-});
-
-client.on('messageCreate', async (message) => {
-  if (message.author.bot || !message.guild || !message.member) return;
-  const config = loadConfig();
-  const contentTrim = message.content.trim();
-  const msgLower = contentTrim.toLowerCase();
-  const isOwner = process.env.OWNER_ID && message.author.id === process.env.OWNER_ID;
-  const staffRoleId = config.adminRoleId || DEFAULT_STAFF_ROLE_ID;
-  const isAdmin =
-    isOwner ||
-    message.member.roles.cache.has(staffRoleId) ||
-    message.member.permissions.has(PermissionFlagsBits.Administrator);
-
-  // 2) أمر إرسال زر فتح التذكرة (للإدارة فقط)
-  if (msgLower === '!setup-tickets' && isAdmin) {
-    const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId('open_ticket')
-        .setLabel('فتح تذكرة جديدة')
-        .setStyle(ButtonStyle.Primary)
-    );
-    await message.channel.send({
-      content: 'إذا عندك أي استفسار أو مشكلة في سيرفر doha، اضغط على الزر تحت عشان تفتح تذكرة.',
-      components: [row],
-      allowedMentions: { parse: [], repliedUser: false }
-    });
-    return;
-  }
-
-  // 3) أوامر الإدارة المختصرة (تبدأ بـ -)
-  if (isAdmin) {
-    if (msgLower === '-pr') {
-      await message.channel.send({
-        content: config.partnerText || DEFAULT_PARTNER_TEXT,
-        allowedMentions: { parse: ['everyone'] }
-      });
-      return;
-    }
-
-    if (msgLower === '-ow') {
-      await message.channel.send({
-        content: config.complaintTemplate || DEFAULT_COMPLAINT_TEMPLATE,
-        allowedMentions: { parse: [] }
-      });
-      return;
-    }
-
-    if (msgLower === '-st') {
-      await message.channel.send({
-        content: config.staffAppTemplate || DEFAULT_STAFF_APP_TEMPLATE,
-        allowedMentions: { parse: [] }
-      });
-      return;
-    }
-
-    if (msgLower.startsWith('-ad ')) {
-      const rawId = contentTrim.slice(4).trim().replace(/[<@!>]/g, '');
-      if (/^\d{17,20}$/.test(rawId)) {
-        try {
-          await message.channel.permissionOverwrites.edit(rawId, {
-            ViewChannel: true,
-            SendMessages: true,
-            ReadMessageHistory: true
-          });
-          await message.react('✅');
-        } catch (err) {
-          console.error('Add user error:', err.message);
-          await message.react('❌').catch(() => {});
-        }
-      }
-      return;
-    }
-  }
-
-  const isTicketChannel =
+```js
     message.channel.name &&
-    (message.channel.name.startsWith('ticket-') || message.channel.name.startsWith('closed-'));
+    message.channel.name.startsWith('ticket-');
 
-  // 4) أوامر قفل وحذف التكت (للإدارة داخل التكت)
+  // أوامر الإدارة داخل التكت
   if (isTicketChannel && isAdmin) {
+    if (msgLower === '-take') {
+      staffTickets.add(message.channel.id);
+      cancelWaitAlert(message.channel.id);
+      ticketNotifiedSet.add(message.channel.id);
+      await message.reply({
+        content: 'تم استلام التذكرة من الإدارة، وبوقف ردود الذكاء الاصطناعي فيها.',
+        allowedMentions: { parse: [], repliedUser: false }
+      });
+      return;
+    }
+
+    if (msgLower === '-ai') {
+      staffTickets.delete(message.channel.id);
+      await message.reply({
+        content: 'تم تفعيل الذكاء الاصطناعي في التذكرة.',
+        allowedMentions: { parse: [], repliedUser: false }
+      });
+      return;
+    }
+
     if (msgLower === '-close') {
       cancelWaitAlert(message.channel.id);
       const overwrites = message.channel.permissionOverwrites.cache;
       for (const [id, ow] of overwrites) {
         if (ow.type === 1 && id !== client.user.id) {
-          await message.channel.permissionOverwrites.edit(id, { ViewChannel: false, SendMessages: false }).catch(() => {});
+          await message.channel.permissionOverwrites.edit(id, {
+            ViewChannel: false,
+            SendMessages: false
+          }).catch(() => {});
         }
       }
+
       const manageRow = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('reopen_ticket').setLabel('فتح التذكرة').setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId('delete_ticket').setLabel('حذف التذكرة نهائياً').setStyle(ButtonStyle.Danger)
       );
+
       await message.channel.send({
         content: `🔒 تم قفل التذكرة عن الجميع بواسطة ${message.author.tag}.`,
         components: [manageRow],
@@ -468,14 +61,14 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  // 5) خارج التذاكر -> ما يتدخل
+  // خارج التذاكر: ما يتدخل إلا إذا تم منشنه
   if (!isTicketChannel) {
     await chatOutsideTicket(message);
     return;
   }
 
-  // بدء مؤقت الدقيقتين للتكت لو ما بدأ بعد (حتى لو البوت يسولف معاه)
-  if (isAdmin && message.channel.topic !== message.author.id) {
+  // إذا دخل إداري، نوقف الذكاء الاصطناعي لين يكتب -ai
+  if (isAdmin && message.author.id !== message.channel.topic) {
     staffTickets.add(message.channel.id);
     ticketNotifiedSet.add(message.channel.id);
     cancelWaitAlert(message.channel.id);
@@ -483,7 +76,7 @@ client.on('messageCreate', async (message) => {
     scheduleWaitAlert(message.guild, message.channel, message.author);
   }
 
-  // 6) داخل التكت: استدعاء الإدارة في روم الإدارة ومنشن رتبة الستاف عند الطلب
+  // استدعاء الإدارة
   if (
     msgLower.includes('ابي اداري') ||
     msgLower.includes('أبي إداري') ||
@@ -506,7 +99,7 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
-  // رد فوري ذكي لو كتب أحد يبي شكوى أو تقديم على الإدارة
+  // رد فوري على طلب الشكوى
   if (
     msgLower === 'شكوى' ||
     msgLower.includes('ابي اشتكي') ||
@@ -522,6 +115,7 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
+  // رد فوري على التقديم للإدارة
   if (
     msgLower.includes('تقديم اداره') ||
     msgLower.includes('تقديم إدارة') ||
@@ -538,7 +132,7 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
-  // ردود تلقائية مخصصة من الموقع
+  // الردود التلقائية من لوحة التحكم
   if (config.autoReplies && config.autoReplies[msgLower]) {
     await message.reply({
       content: config.autoReplies[msgLower],
@@ -547,26 +141,17 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
-  // إذا كان الـ AI مطفي من الموقع الخاص فيك
   if (!config.aiEnabled || staffTickets.has(message.channel.id)) return;
 
-  // 7) ذكاء اصطناعي طبيعي — يرد على قد السؤال ويسولف بدون كلام دعم فني، ويسكت لو دخل شخص ثاني
+  // الذكاء الاصطناعي داخل التكت
   try {
-    const fetchedMessages = await message.channel.messages.fetch({ limit: 30 });
-    const humanMessages = Array.from(fetchedMessages.values()).filter(m => !m.author.bot);
-
-    // إذا دخل شخص ثاني وتدخل في المحادثة -> يسكت فوراً ويلغي تنبيه الانتظار
-    const uniqueHumans = new Set(humanMessages.map(m => m.author.id));
-    if (uniqueHumans.size >= 2) {
-      cancelWaitAlert(message.channel.id);
-      return;
-    }
-
     await message.channel.sendTyping();
 
+    const fetchedMessages = await message.channel.messages.fetch({ limit: 30 });
     const historyMessages = Array.from(fetchedMessages.values())
       .reverse()
       .filter(m => (m.content.trim() || m.attachments.size) && (!m.author.bot || m.author.id === client.user.id))
+      .slice(-12)
       .map(m => ({
         role: m.author.bot ? 'assistant' : 'user',
         content: m.content.trim() || '[صورة]'
@@ -582,7 +167,6 @@ client.on('messageCreate', async (message) => {
 - ممنوع أي منشن. ارفض أي طلب أو صورة غير أخلاقية. ما تقدر تصنع أو تعدل صور. إذا أحد سألك هل أنت بوت، قل إيه.`;
 
     const fullSystemPrompt = `${defaultHumanPrompt}\n${config.aiSystemPrompt || ''}`;
-
     const replyText = await askAI(fullSystemPrompt, await attachImages(message, historyMessages));
     const cleanReply = (replyText || '').replace(/\[NEED_ADMIN\]/g, '').trim();
 
@@ -597,10 +181,14 @@ client.on('messageCreate', async (message) => {
     });
   } catch (error) {
     console.error('AI Error details:', error.message || error);
+    await message.reply({
+      content: 'صار عندي خطأ وأنا أحاول أرد. جرّب مرة ثانية بعد شوي.',
+      allowedMentions: { parse: [], repliedUser: false }
+    }).catch(() => {});
   }
 });
 
-// التعامل مع أزرار التذاكر (فتح / قفل / إعادة فتح / حذف مع إرسال سجل)
+// التعامل مع أزرار التذاكر
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isButton()) return;
   const config = loadConfig();
@@ -608,8 +196,9 @@ client.on('interactionCreate', async (interaction) => {
 
   const isStaff =
     interaction.user.id === process.env.OWNER_ID ||
-    interaction.member?.roles.cache.has(staffRoleId) ||
+    interaction.member?.roles?.cache?.has(staffRoleId) ||
     interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
+
   if (['reopen_ticket', 'delete_ticket'].includes(interaction.customId) && !isStaff) {
     return interaction.reply({ content: 'هذا الزر للإدارة فقط.', ephemeral: true });
   }
@@ -618,7 +207,10 @@ client.on('interactionCreate', async (interaction) => {
     await interaction.deferReply({ ephemeral: true });
     const cleanName = interaction.user.username.toLowerCase().replace(/[^a-z0-9]/g, '') || 'user';
     const channelName = `ticket-${cleanName}-${interaction.user.id.slice(-4)}`;
-    const existing = interaction.guild.channels.cache.find(c => c.name.startsWith('ticket-') && c.topic === interaction.user.id);
+    const existing = interaction.guild.channels.cache.find(
+      c => c.name.startsWith('ticket-') && c.topic === interaction.user.id
+    );
+
     if (existing) {
       return interaction.editReply(`عندك تذكرة مفتوحة بالفعل: ${existing}`);
     }
@@ -652,9 +244,7 @@ client.on('interactionCreate', async (interaction) => {
         allowedMentions: { parse: [], repliedUser: false }
       });
 
-      // تشغيل مؤقت الدقيقتين تلقائياً من أول ما ينفتح التكت
       scheduleWaitAlert(interaction.guild, ticketChannel, interaction.user);
-
       await interaction.editReply(`تم فتح تذكرتك بنجاح: ${ticketChannel}`);
     } catch (err) {
       console.error(err);
@@ -667,7 +257,10 @@ client.on('interactionCreate', async (interaction) => {
     const overwrites = interaction.channel.permissionOverwrites.cache;
     for (const [id, ow] of overwrites) {
       if (ow.type === 1 && id !== client.user.id) {
-        await interaction.channel.permissionOverwrites.edit(id, { ViewChannel: false, SendMessages: false }).catch(() => {});
+        await interaction.channel.permissionOverwrites.edit(id, {
+          ViewChannel: false,
+          SendMessages: false
+        }).catch(() => {});
       }
     }
 
@@ -686,7 +279,10 @@ client.on('interactionCreate', async (interaction) => {
     const overwrites = interaction.channel.permissionOverwrites.cache;
     for (const [id, ow] of overwrites) {
       if (ow.type === 1 && id !== client.user.id) {
-        await interaction.channel.permissionOverwrites.edit(id, { ViewChannel: true, SendMessages: true }).catch(() => {});
+        await interaction.channel.permissionOverwrites.edit(id, {
+          ViewChannel: true,
+          SendMessages: true
+        }).catch(() => {});
       }
     }
     await interaction.reply(`🔓 تمت إعادة فتح التذكرة بواسطة ${interaction.user.tag}.`);
@@ -699,9 +295,7 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.followUp('⚠️ ما انحفظ السجل (تأكد من روم ticket-log)، ما حذفت التذكرة.');
       return;
     }
-    setTimeout(() => {
-      interaction.channel.delete().catch(() => {});
-    }, 2500);
+    setTimeout(() => interaction.channel.delete().catch(() => {}), 2500);
   }
 });
 
@@ -710,18 +304,20 @@ const app = express();
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
 
-// فحص بسيط لـ UptimeRobot (ما يحتاج باسورد)
+// فحص بسيط لـ UptimeRobot
 app.get('/ping', (req, res) => res.send('doha bot is alive!'));
 
-// حماية لوحة التحكم بكلمة سر (Basic Auth)
+// حماية لوحة التحكم بكلمة سر
 function requireOwnerAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Basic ')) {
     res.setHeader('WWW-Authenticate', 'Basic realm="Doha Bot Private Dashboard"');
     return res.status(401).send('اللوحة خاصة بالمالك فقط — يرجى إدخال كلمة السر.');
   }
+
   const decoded = Buffer.from(authHeader.slice(6), 'base64').toString('utf8');
   const pass = decoded.slice(decoded.indexOf(':') + 1);
+
   if (!DASHBOARD_PASSWORD || pass !== DASHBOARD_PASSWORD) {
     res.setHeader('WWW-Authenticate', 'Basic realm="Doha Bot Private Dashboard"');
     return res.status(401).send('كلمة السر غير صحيحة!');
@@ -833,6 +429,7 @@ app.post('/save', requireOwnerAuth, (req, res) => {
       newAutoReplies[key.trim().toLowerCase()] = valParts.join('=').trim();
     }
   }
+
   saveConfig({
     aiEnabled: req.body.aiEnabled === 'on',
     waitAlertEnabled: req.body.waitAlertEnabled === 'on',
@@ -846,6 +443,7 @@ app.post('/save', requireOwnerAuth, (req, res) => {
     aiSystemPrompt: (req.body.aiSystemPrompt || '').trim(),
     autoReplies: newAutoReplies
   });
+
   res.send('<script>alert("تم حفظ جميع التعديلات بنجاح!"); window.location="/";</script>');
 });
 
@@ -859,4 +457,532 @@ if (!token) {
   client.login(token)
     .then(() => console.log('✅ ONLINE! البوت الفخم اشتغل تمام'))
     .catch(err => console.error('❌ ERROR في تسجيل الدخول:', err));
+}
+```js
+const {
+  Client,
+  GatewayIntentBits,
+  ChannelType,
+  PermissionFlagsBits,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  AttachmentBuilder
+} = require('discord.js');
+const express = require('express');
+const fs = require('fs');
+const path = require('path');
+
+const DEFAULT_STAFF_CHANNEL_ID = '1586054550601732290';
+const DEFAULT_STAFF_ROLE_ID = '1586054395408154727';
+
+const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD;
+const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const staffTickets = new Set();
+
+const configPath = path.join(__dirname, 'config.json');
+let availableModelsCache = [];
+let exhaustedModels = new Set();
+
+const ticketWaitTimers = new Map();
+const ticketNotifiedSet = new Set();
+
+const DEFAULT_PARTNER_TEXT = `**                              [  𝐃𝐨𝐡𝐚  ](https://discord.gg/doh) **        
+
+-# _ _      ⠀ ⠀ . ⠀   fragrant .      diffuse.
+
+_ _ ⠀ ⠀⁀➴   luxurious 
+.𖥔 ݁ ˖ ✦ ‧₊˚ ⋅      .𖥔 ݁ ˖ ✦‧₊˚‧₊˚ ⋅    .𖥔 ݁  ✦ ‧₊˚ ⋅
+                             ⁀➴  elegant 
+⠀ִֶָ. ..𓂃 ࣪ ִֶָ🪽་༘࿐..𓂃࿐⠀ִֶָ. ..𓂃 ࣪ ִֶָ🪽་༘𓂃                                                                             
+                              visit us  
+
+
+||@everyone ||`;
+
+const DEFAULT_COMPLAINT_TEMPLATE = `شكوى 
+
+منشن الشخص :
+
+سبب الشكوى : 
+
+هل يوجد دليل ؟ :`;
+
+const DEFAULT_STAFF_APP_TEMPLATE = `نموذج تقديم على الاداره
+
+اسمك : 
+
+عمرك : 
+
+هل سبق دخلت اداره في سيرفر اخر ؟ :
+
+يرجى وضع التاق للقبول النهائي 
+
+وقرائه القوانين والالتزام بها`;
+
+function loadJSON(filePath, fallback) {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function saveJSON(filePath, data) {
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+  } catch (err) {
+    console.error(`خطأ في حفظ ${filePath}:`, err.message);
+  }
+}
+
+function getDefaultConfig() {
+  return {
+    aiEnabled: true,
+    waitAlertEnabled: true,
+    waitAlertMinutes: 2,
+    staffChannelId: DEFAULT_STAFF_CHANNEL_ID,
+    adminRoleId: DEFAULT_STAFF_ROLE_ID,
+    ticketCategoryId: '',
+    partnerText: DEFAULT_PARTNER_TEXT,
+    complaintTemplate: DEFAULT_COMPLAINT_TEMPLATE,
+    staffAppTemplate: DEFAULT_STAFF_APP_TEMPLATE,
+    aiSystemPrompt: '',
+    autoReplies: {}
+  };
+}
+
+function loadConfig() {
+  const defaults = getDefaultConfig();
+  const saved = loadJSON(configPath, {});
+  return { ...defaults, ...saved };
+}
+
+function saveConfig(newConfig) {
+  saveJSON(configPath, newConfig);
+}
+
+async function notifyStaff(guild, ticketChannel, user, reasonText, isWaitAlert = false) {
+  try {
+    const config = loadConfig();
+    const channelId = config.staffChannelId || DEFAULT_STAFF_CHANNEL_ID;
+    const roleId = config.adminRoleId || DEFAULT_STAFF_ROLE_ID;
+
+    const staffChannel = await guild.channels.fetch(channelId).catch(() => null);
+    if (!staffChannel) {
+      console.warn('⚠️ ما لقيت روم الإدارة بالآيدي:', channelId);
+      return;
+    }
+
+    const content = isWaitAlert
+      ? `<@&${roleId}>\n⏳ **تنبيه قائمة الانتظار**\nفي شخص في قائمة الانتظار بالتذكرة: ${ticketChannel}\n👤 **العضو:** ${user.tag}\n⏰ **المدة:** أكثر من ${config.waitAlertMinutes || 2} دقيقة بدون دخول إداري\nيرجى استلام التكت والتعامل معاه.`
+      : `<@&${roleId}>\n📌 **استدعاء للتذكرة:** ${ticketChannel}\n👤 **العضو:** ${user.tag}\n📝 **السبب:** ${reasonText}`;
+
+    await staffChannel.send({
+      content,
+      allowedMentions: { roles: [roleId] }
+    });
+  } catch (err) {
+    console.error('Staff Notify Error:', err.message || err);
+  }
+}
+
+function scheduleWaitAlert(guild, ticketChannel, user) {
+  const config = loadConfig();
+  if (!config.waitAlertEnabled) return;
+  if (ticketNotifiedSet.has(ticketChannel.id) || ticketWaitTimers.has(ticketChannel.id)) return;
+
+  const waitMs = Math.max(1, Number(config.waitAlertMinutes || 2)) * 60 * 1000;
+  const timer = setTimeout(async () => {
+    ticketWaitTimers.delete(ticketChannel.id);
+    if (ticketNotifiedSet.has(ticketChannel.id)) return;
+
+    const stillExists = await guild.channels.fetch(ticketChannel.id).catch(() => null);
+    if (!stillExists) return;
+
+    const recent = await stillExists.messages.fetch({ limit: 15 }).catch(() => null);
+    if (recent) {
+      const humans = new Set(Array.from(recent.values()).filter(m => !m.author.bot).map(m => m.author.id));
+      if (humans.size >= 2) return;
+    }
+
+    ticketNotifiedSet.add(ticketChannel.id);
+    await notifyStaff(guild, stillExists, user, 'في قائمة الانتظار', true);
+  }, waitMs);
+
+  ticketWaitTimers.set(ticketChannel.id, timer);
+}
+
+function cancelWaitAlert(channelId) {
+  const timer = ticketWaitTimers.get(channelId);
+  if (timer) {
+    clearTimeout(timer);
+    ticketWaitTimers.delete(channelId);
+  }
+}
+
+async function sendTicketTranscript(channel, deletedByUser) {
+  try {
+    const logChannel = channel.guild.channels.cache.find(
+      c => c.name.toLowerCase() === 'ticket-log' && c.type === ChannelType.GuildText
+    );
+    if (!logChannel) {
+      console.warn('⚠️ ما لقيت روم اسمه ticket-log عشان أرسل السجل!');
+      return false;
+    }
+
+    let allMessages = [];
+    let lastId;
+    while (true) {
+      const options = { limit: 100 };
+      if (lastId) options.before = lastId;
+      const fetched = await channel.messages.fetch(options);
+      if (fetched.size === 0) break;
+      allMessages.push(...fetched.values());
+      lastId = fetched.last().id;
+      if (allMessages.length >= 1000) break;
+    }
+
+    allMessages.reverse();
+
+    const lines = [
+      `====================================`,
+      `سجل التذكرة: #${channel.name}`,
+      `انحذفت بواسطة: ${deletedByUser.tag} (${deletedByUser.id})`,
+      `عدد الرسائل: ${allMessages.length}`,
+      `التاريخ: ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Qatar' })}`,
+      `====================================\n`
+    ];
+
+    for (const msg of allMessages) {
+      const time = new Date(msg.createdTimestamp).toLocaleString('en-US', { timeZone: 'Asia/Qatar' });
+      const content = msg.content || '';
+      const attachments = msg.attachments.map(a => a.url).join(' ');
+      lines.push(`[${time}] ${msg.author.tag}: ${content} ${attachments}`.trim());
+    }
+
+    const buffer = Buffer.from(lines.join('\n'), 'utf8');
+    const attachment = new AttachmentBuilder(buffer, { name: `${channel.name}-transcript.txt` });
+
+    await logChannel.send({
+      content: `📄 **تم حذف التذكرة:** \`#${channel.name}\`\n👤 **بواسطة:** ${deletedByUser.tag}\n💬 **عدد الرسائل:** ${allMessages.length}`,
+      files: [attachment],
+      allowedMentions: { parse: [] }
+    });
+    return true;
+  } catch (err) {
+    console.error('Transcript Error:', err.message || err);
+    return false;
+  }
+}
+
+async function getAvailableModels(apiKey) {
+  if (availableModelsCache.length > 0) return availableModelsCache;
+
+  const modelsRes = await fetch('https://api.groq.com/openai/v1/models', {
+    headers: { 'Authorization': `Bearer ${apiKey}` }
+  });
+  if (!modelsRes.ok) {
+    throw new Error(`فشل جلب الموديلات من Groq: ${modelsRes.status}`);
+  }
+
+  const modelsData = await modelsRes.json();
+  const ids = (modelsData.data || [])
+    .map(m => m.id)
+    .filter(id => !id.includes('whisper') && !id.includes('tts') && !id.includes('guard') && !id.includes('orpheus'));
+
+  ids.sort((a, b) => {
+    const score = (id) => {
+      if (id.includes('llama') && id.includes('70b')) return 1;
+      if (id.includes('qwen')) return 2;
+      if (id.includes('mixtral') || id.includes('gemma')) return 3;
+      if (id.includes('llama') && id.includes('8b')) return 5;
+      return 4;
+    };
+    return score(a) - score(b);
+  });
+
+  availableModelsCache = ids;
+  console.log(`⚡ الموديلات الجاهزة: ${availableModelsCache.join(', ')}`);
+  return availableModelsCache;
+}
+
+async function attachImages(message, history) {
+  const files = [...message.attachments.values()]
+    .filter(a => /^image\/(png|jpe?g|webp)/.test(a.contentType || '') && a.size <= 4 * 1024 * 1024)
+    .slice(0, 3);
+
+  const parts = [];
+  for (const file of files) {
+    try {
+      const res = await fetch(file.url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) continue;
+      const data = Buffer.from(await res.arrayBuffer()).toString('base64');
+      parts.push({ type: 'image_url', image_url: { url: `data:${file.contentType.split(';')[0]};base64,${data}` } });
+    } catch (err) {
+      console.error('Image Error:', err.message);
+    }
+  }
+
+  if (!parts.length) return history;
+  const text = message.content.trim() || 'وش في الصورة؟';
+  const last = history.map(h => h.role).lastIndexOf('user');
+  const rest = last >= 0 ? history.filter((_, i) => i !== last) : history;
+  return [...rest, { role: 'user', content: [{ type: 'text', text }, ...parts] }];
+}
+
+async function askAI(systemPrompt, historyMessages, maxTokens = 500, temperature = 0.7) {
+  const targets = [];
+  const hasImage = historyMessages.some(m => Array.isArray(m.content));
+
+  if (hasImage && !process.env.GEMINI_API_KEY) return 'ما أقدر أشوف الصور الحين، اكتب لي وش فيها.';
+  if (!process.env.GROQ_API_KEY && !process.env.GEMINI_API_KEY) {
+    console.error('AI config error: GROQ_API_KEY / GEMINI_API_KEY missing');
+    return 'الذكاء الاصطناعي مو مربوط بمفتاح الخدمة الحين. بلغ الإدارة.';
+  }
+
+  if (!hasImage && process.env.GROQ_API_KEY) {
+    const models = await getAvailableModels(process.env.GROQ_API_KEY).catch(e => {
+      console.error(e.message);
+      return [];
+    });
+
+    for (const model of models.filter(m => !exhaustedModels.has(m)).slice(0, 3)) {
+      targets.push({
+        model,
+        key: process.env.GROQ_API_KEY,
+        url: 'https://api.groq.com/openai/v1/chat/completions'
+      });
+    }
+  }
+
+  if (process.env.GEMINI_API_KEY) {
+    targets.push({
+      model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+      key: process.env.GEMINI_API_KEY,
+      url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'
+    });
+  }
+
+  for (const { model, key, url } of targets) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${key}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'system', content: systemPrompt }, ...historyMessages],
+          temperature,
+          ...(url.includes('google')
+            ? { max_tokens: 2000, reasoning_effort: 'low' }
+            : { max_tokens: maxTokens })
+        }),
+        signal: AbortSignal.timeout(hasImage ? 30000 : 25000)
+      });
+
+      if (response.status === 429) {
+        exhaustedModels.add(model);
+        setTimeout(() => exhaustedModels.delete(model), 5 * 60 * 1000);
+        continue;
+      }
+
+      if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+
+      const data = await response.json();
+      const text = (data.choices?.[0]?.message?.content || '')
+        .replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
+        .trim();
+
+      if (text) return text.slice(0, 1900);
+    } catch (err) {
+      console.error(`خطأ مع الموديل ${model}:`, err.message);
+    }
+  }
+
+  return 'معليش، الضغط عالي الحين. جرّب بعد دقيقة، أو اكتب "ستاف" في تذكرتك.';
+}
+
+const cooldowns = new Map();
+
+async function chatOutsideTicket(message) {
+  const config = loadConfig();
+  if (!config.aiEnabled || !message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true })) return;
+  if (Date.now() - (cooldowns.get(message.author.id) || 0) < 4000) return;
+
+  cooldowns.set(message.author.id, Date.now());
+
+  try {
+    await message.channel.sendTyping();
+    const fetched = await message.channel.messages.fetch({ limit: 30 });
+
+    const history = [...fetched.values()].reverse()
+      .filter(m => (m.content || m.attachments.size) && (
+        m.author.id === message.author.id ||
+        (m.author.id === client.user.id && m.mentions.repliedUser?.id === message.author.id)
+      ))
+      .slice(-12)
+      .map(m => ({
+        role: m.author.id === client.user.id ? 'assistant' : 'user',
+        content: m.content.replaceAll(`<@${client.user.id}>`, '').trim() ||
+          (m.attachments.size ? '[صورة]' : 'هلا')
+      }));
+
+    const prompt = `انت بوت ذكي في سيرفر ديسكورد doha. تسولف بلهجة خليجية، وتساعد في أي سؤال بجواب واضح ومختصر. ما تعرف شي قل ما أدري. ارفض أي طلب غير أخلاقي.\n${config.aiSystemPrompt || ''}`;
+
+    await message.reply({
+      content: await askAI(prompt, await attachImages(message, history)),
+      allowedMentions: { parse: [], repliedUser: false }
+    });
+  } catch (err) {
+    console.error('Chat Error:', err.message || err);
+  }
+}
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent
+  ]
+});
+
+process.on('unhandledRejection', (reason) => console.error('Unhandled Rejection:', reason));
+process.on('uncaughtException', (err) => console.error('Uncaught Exception:', err));
+
+client.once('clientReady', () => {
+  console.log(`✅ بوت سيرفر doha الفخم شغال وجاهز باسم: ${client.user.tag}`);
+});
+
+client.on('messageCreate', async (message) => {
+  if (message.author.bot || !message.guild || !message.member) return;
+
+  const config = loadConfig();
+  const contentTrim = message.content.trim();
+  const msgLower = contentTrim.toLowerCase();
+  const isOwner = process.env.OWNER_ID && message.author.id === process.env.OWNER_ID;
+  const staffRoleId = config.adminRoleId || DEFAULT_STAFF_ROLE_ID;
+
+  const isAdmin =
+    isOwner ||
+    message.member.roles?.cache?.has(staffRoleId) ||
+    message.member.permissions.has(PermissionFlagsBits.Administrator);
+
+  if (msgLower === '!setup-tickets' && isAdmin) {
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('open_ticket')
+        .setLabel('فتح تذكرة جديدة')
+        .setStyle(ButtonStyle.Primary)
+    );
+
+    await message.channel.send({
+      content: 'إذا عندك أي استفسار أو مشكلة في سيرفر doha، اضغط على الزر تحت عشان تفتح تذكرة.',
+      components: [row],
+      allowedMentions: { parse: [], repliedUser: false }
+    });
+    return;
+  }
+
+  if (isAdmin) {
+    if (msgLower === '-pr') {
+      await message.channel.send({
+        content: config.partnerText || DEFAULT_PARTNER_TEXT,
+        allowedMentions: { parse: ['everyone'] }
+      });
+      return;
+    }
+
+    if (msgLower === '-ow') {
+      await message.channel.send({
+        content: config.complaintTemplate || DEFAULT_COMPLAINT_TEMPLATE,
+        allowedMentions: { parse: [] }
+      });
+      return;
+    }
+
+    if (msgLower === '-st') {
+      await message.channel.send({
+        content: config.staffAppTemplate || DEFAULT_STAFF_APP_TEMPLATE,
+        allowedMentions: { parse: [] }
+      });
+      return;
+    }
+
+    if (msgLower.startsWith('-ad ')) {
+      const rawId = contentTrim.slice(4).trim().replace(/[<@!>]/g, '');
+      if (/^\d{17,20}$/.test(rawId)) {
+        try {
+          await message.channel.permissionOverwrites.edit(rawId, {
+            ViewChannel: true,
+            SendMessages: true,
+            ReadMessageHistory: true
+          });
+          await message.react('✅');
+        } catch (err) {
+          console.error('Add user error:', err.message);
+          await message.react('❌').catch(() => {});
+        }
+      }
+      return;
+    }
+  }
+
+  const isTicketChannel =
+    message.channel.type === ChannelType.GuildText &&
+        message.channel.name?.startsWith('ticket-');
+
+// 4) أوامر قفل وحذف التكت (للإدارة داخل التكت)
+if (isTicketChannel && isAdmin) {
+    if (msgLower === '-close') {
+        cancelWaitAlert(message.channel.id);
+
+        const overwrites = message.channel.permissionOverwrites.cache;
+
+        for (const [id, ow] of overwrites) {
+            if (ow.type === 1 && id !== client.user.id) {
+                await message.channel.permissionOverwrites.edit(id, {
+                    ViewChannel: false,
+                    SendMessages: false
+                }).catch(() => {});
+            }
+        }
+
+        const manageRow = new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId('reopen_ticket')
+                .setLabel('فتح التذكرة')
+                .setStyle(ButtonStyle.Success),
+
+            new ButtonBuilder()
+                .setCustomId('delete_ticket')
+                .setLabel('حذف التذكرة نهائياً')
+                .setStyle(ButtonStyle.Danger)
+        );
+
+        await message.channel.send({
+            content: `🔒 تم قفل التذكرة عن الجميع بواسطة ${message.author.tag}.`,
+            components: [manageRow],
+            allowedMentions: { parse: [] }
+        });
+
+        return;
+    }
+
+    if (msgLower === '-delete') {
+        cancelWaitAlert(message.channel.id);
+
+        await message.reply('📄 جاري حفظ سجل التذكرة وإرساله لـ `ticket-log` وحذف الروم...');
+
+        if (!await sendTicketTranscript(message.channel, message.author)) {
+            await message.channel.send('⚠️ ما انحفظ السجل (تأكد من روم ticket-log)، ما حذفت التذكرة.');
+            return;
+        }
+
+        setTimeout(() => message.channel.delete().catch(() => {}), 2500);
+        return;
+    }
 }
