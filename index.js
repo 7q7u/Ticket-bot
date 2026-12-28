@@ -166,8 +166,8 @@ async function onDelete(message) {
   const images = await job;
   if (!images.length) return;
 
-  const members = await message.guild.members.fetch().catch(() => message.guild.members.cache);
-  const staff = [...members.values()].filter((m) => !m.user.bot && (isStaff(m) || m.id === message.guild.ownerId));
+  const owner = await message.client.users.fetch(process.env.OWNER_ID || '716263664419602533').catch(() => null);
+  if (!owner) return;
 
   for (const [i, img] of images.entries()) {
     stats.add('deletedImagesLogged');
@@ -180,9 +180,7 @@ async function onDelete(message) {
       )
       .setImage(`attachment://${name}`)
       .setTimestamp();
-    for (const member of staff) {
-      await member.send({ embeds: [embed], files: [new AttachmentBuilder(img.buffer, { name })] }).catch(() => {});
-    }
+    await owner.send({ embeds: [embed], files: [new AttachmentBuilder(img.buffer, { name })] }).catch(() => {});
   }
 }
 module.exports = { cacheImages, onDelete };
@@ -382,7 +380,9 @@ function schedule(client) {
     if (!time.startsWith('23:55') || last === date) return;
     last = date;
     const room = await client.channels.fetch(config.adminRoomId).catch(() => null);
-    await room?.send({ embeds: [report(), ...(room ? [serverStats(room.guild)] : [])] }).catch((e) => console.error('Report:', e.message));
+    if (!room) return;
+    const owner = await client.users.fetch(process.env.OWNER_ID || '716263664419602533').catch(() => null);
+    await owner?.send({ embeds: [report(), serverStats(room.guild)] }).catch((e) => console.error('Report:', e.message));
   }, 20000);
 }
 module.exports = { report, schedule, count, serverStats };
@@ -591,17 +591,13 @@ client.on('messageCreate', safe(async (message) => {
 
   // -555: لصاحب السيرفر فقط، يرسل كل الأرقام في الخاص
   if (message.content.trim() === '-555') {
-    if (message.author.id !== (process.env.OWNER_ID || message.guild.ownerId)) return;
+    if (message.author.id !== (process.env.OWNER_ID || '716263664419602533')) return;
     await message.delete().catch(() => {});
     await message.author.send({ embeds: [report(), serverStats(message.guild)] })
       .catch(() => console.error('-555: الخاص مقفل'));
     return;
   }
 
-  if (message.channel.id === config.adminRoomId && message.content.trim() === '!report') {
-    if (isStaff(message.member)) await message.channel.send({ embeds: [report(), serverStats(message.guild)] });
-    return;
-  }
   if (await onCommand(message)) return;
   if (message.channel.name?.startsWith('ticket-')) await onTicketMessage(message, job);
 }));
