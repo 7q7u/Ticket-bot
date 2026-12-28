@@ -383,6 +383,162 @@ module.exports = (client) => {
 };
 };
 
+// ===== commands =====
+modules['commands'] = (module, require) => {
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits: P, AttachmentBuilder } = require('discord.js');
+const config = require('./config');
+const { isStaff, logRoom } = require('./utils');
+
+// ===== النصوص: عدلها من هنا =====
+const TEXTS = {
+  '-pr': `**                              [  𝐃𝐨𝐡𝐚  ](https://discord.gg/doh) **        
+
+-# _ _      ⠀ ⠀ . ⠀   fragrant .      diffuse.
+  
+_ _ ⠀ ⠀⁀➴   luxurious 
+.𖥔 ݁ ˖ ✦ ‧₊˚ ⋅      .𖥔 ݁ ˖ ✦‧₊˚‧₊˚ ⋅    .𖥔 ݁  ✦ ‧₊˚ ⋅
+                             ⁀➴  elegant 
+⠀ִֶָ. ..𓂃 ࣪ ִֶָ🪽་༘࿐..𓂃࿐⠀ִֶָ. ..𓂃 ࣪ ִֶָ🪽་༘𓂃                                                                             
+                              visit us  
+
+
+||@everyone ||`,
+  '-ow': `شكوى 
+
+منشن الشخص :
+
+سبب الشكوى : 
+
+هل يوجد دليل ؟ :`,
+  '-st': `نموذج تقديم على الاداره
+
+اسمك : 
+
+عمرك : 
+
+هل سبق دخلت اداره في سيرفر اخر ؟ :
+
+يرجى وضع التاق للقبول النهائي 
+
+وقرائه القوانين والالتزام بها`
+};
+
+const ACCESS = [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles];
+const button = (id, label, style) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
+const row = (...buttons) => new ActionRowBuilder().addComponents(...buttons);
+const isTicket = (channel) => channel.name?.startsWith('ticket-');
+
+// يقفل أو يفتح التكت للأعضاء فقط (الرتب ما تتغير)
+async function setOpen(channel, open) {
+  for (const [id, o] of channel.permissionOverwrites.cache) {
+    if (o.type === 1 && id !== channel.client.user.id) {
+      await channel.permissionOverwrites.edit(id, { ViewChannel: open, SendMessages: open });
+    }
+  }
+}
+const closedPanel = (user) => ({
+  content: `🔒 تم قفل التذكرة بواسطة ${user.tag}.`,
+  components: [row(button('reopen_ticket', 'فتح التذكرة', ButtonStyle.Success), button('delete_ticket', 'حذف نهائياً', ButtonStyle.Danger))]
+});
+
+// ما يحذف التكت إلا إذا انحفظ السجل
+async function remove(channel, user) {
+  const log = logRoom(channel.guild);
+  if (!log) return channel.send('⚠️ ما لقيت روم ticket-log، ما حذفت التذكرة.');
+  const all = [];
+  let before;
+  while (all.length < 1000) {
+    const batch = await channel.messages.fetch({ limit: 100, before });
+    if (!batch.size) break;
+    all.push(...batch.values());
+    before = batch.last().id;
+  }
+  const text = all.reverse().map((m) => `${m.author.tag}: ${m.content} ${m.attachments.map((a) => a.url).join(' ')}`).join('\n');
+  await log.send({
+    content: `📄 تم حذف **${channel.name}** بواسطة ${user.tag}`,
+    files: [new AttachmentBuilder(Buffer.from(text), { name: `${channel.name}.txt` })]
+  });
+  await channel.send('تم حفظ السجل، بنحذف التذكرة.');
+  setTimeout(() => channel.delete().catch((e) => console.error('Delete:', e.message)), 2500);
+}
+
+// يرجع true إذا الرسالة كانت أمر
+async function onCommand(message) {
+  if (!isStaff(message.member)) return false;
+  const text = message.content.trim();
+  const cmd = text.toLowerCase();
+  const { channel } = message;
+
+  if (TEXTS[cmd]) {
+    await channel.send({ content: TEXTS[cmd], allowedMentions: { parse: cmd === '-pr' ? ['everyone'] : [] } });
+  } else if (cmd === '!setup-tickets') {
+    await channel.send({
+      content: 'إذا عندك استفسار أو مشكلة في سيرفر doha، اضغط الزر عشان تفتح تذكرة.',
+      components: [row(button('open_ticket', 'فتح تذكرة جديدة', ButtonStyle.Primary))]
+    });
+  } else if (cmd.startsWith('-ad ')) {
+    const member = await message.guild.members.fetch(text.slice(4).replace(/\D/g, '') || '0').catch(() => null);
+    if (!member || !isTicket(channel)) return message.react('❌').then(() => true);
+    await channel.permissionOverwrites.edit(member.id, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true });
+    await message.react('✅');
+  } else if (cmd === '-close' && isTicket(channel)) {
+    await setOpen(channel, false);
+    await channel.send(closedPanel(message.author));
+  } else if (cmd === '-delete' && isTicket(channel)) {
+    await remove(channel, message.author);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+async function onButton(i) {
+  if (!i.isButton() || !i.inGuild()) return;
+  const { customId: id, channel, guild, user } = i;
+
+  if (id === 'open_ticket') {
+    await i.deferReply({ ephemeral: true });
+    const existing = guild.channels.cache.find((c) => isTicket(c) && c.topic === user.id);
+    if (existing) return i.editReply(`عندك تذكرة مفتوحة: ${existing}`);
+    const ticket = await guild.channels.create({
+      name: `ticket-${user.username.replace(/[^a-z0-9]/gi, '') || 'user'}-${user.id.slice(-4)}`,
+      type: ChannelType.GuildText,
+      topic: user.id,
+      permissionOverwrites: [
+        { id: guild.id, deny: [P.ViewChannel] },
+        { id: user.id, allow: ACCESS },
+        { id: i.client.user.id, allow: ACCESS },
+        { id: config.staffRoleId, allow: ACCESS }
+      ]
+    });
+    await ticket.send({
+      content: `حياك الله <@${user.id}>، اكتب اللي في خاطرك.`,
+      components: [row(button('close_ticket', 'قفل التذكرة', ButtonStyle.Secondary))],
+      allowedMentions: { users: [user.id] }
+    });
+    return i.editReply(`تم فتح تذكرتك: ${ticket}`);
+  }
+
+  if (!['close_ticket', 'reopen_ticket', 'delete_ticket'].includes(id) || !isTicket(channel)) return;
+  const staff = isStaff(i.member);
+  if (!staff && !(id === 'close_ticket' && channel.topic === user.id)) {
+    return i.reply({ content: 'ما عندك صلاحية.', ephemeral: true });
+  }
+  await i.deferReply();
+  if (id === 'close_ticket') {
+    await setOpen(channel, false);
+    return i.editReply(closedPanel(user));
+  }
+  if (id === 'reopen_ticket') {
+    await setOpen(channel, true);
+    return i.editReply('🔓 تمت إعادة فتح التذكرة.');
+  }
+  await i.editReply('📄 جاري حفظ السجل...');
+  await remove(channel, user);
+}
+module.exports = { onCommand, onButton };
+};
+
 // ===== التشغيل =====
 ((require) => {
 const { Client, GatewayIntentBits: I, Partials } = require('discord.js');
@@ -390,6 +546,7 @@ const config = require('./config');
 const images = require('./images');
 const partner = require('./partner');
 const { onTicketMessage } = require('./tickets');
+const { onCommand, onButton } = require('./commands');
 const { report, schedule, count, serverStats } = require('./report');
 const { isStaff } = require('./utils');
 
@@ -420,9 +577,11 @@ client.on('messageCreate', safe(async (message) => {
     if (isStaff(message.member)) await message.channel.send({ embeds: [report(), serverStats(message.guild)] });
     return;
   }
+  if (await onCommand(message)) return;
   if (message.channel.name?.startsWith('ticket-')) await onTicketMessage(message, job);
 }));
 
+client.on('interactionCreate', safe(onButton));
 client.on('messageDelete', safe(images.onDelete));
 client.on('messageReactionAdd', safe(partner.onReaction));
 client.on('error', (e) => console.error('Client:', e.message));
