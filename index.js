@@ -105,28 +105,16 @@ modules['ai'] = (module, require) => {
 ممنوع: "كيف أقدر أساعدك"، "تبي شي ثاني"، "نورت القيطع"، أو أي كلام مكسّر أو ادعاء عدم القدرة على رؤية صورة مرفقة.
 إذا أحد سألك أنت بوت؟ قل إيه. إذا عطاك رابط بارتنر أو طلب بارتنر، قل له حط الإعلان هنا وبنراجعه. لا تألف قوانين أو وعود.`;
 
+  const cooldowns = new Map(); // providerKey -> timestamp
   let groqModels = [], groqAt = 0;
-  async function getGroqModels() {
-    if (groqModels.length && Date.now() - groqAt < 60 * 60 * 1000) return groqModels;
-    try {
-      const res = await fetch('https://api.groq.com/openai/v1/models', {
-        headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
-        signal: AbortSignal.timeout(5000)
-      });
-      if (!res.ok) throw new Error(String(res.status));
-      const ids = (await res.json()).data
-        .map((m) => m.id)
-        .filter((id) => !/whisper|tts|guard|orpheus|embed|compound|allam/i.test(id));
-      const rank = (id) =>
-        [/llama.*70b/i, /gpt-oss-120b/i, /qwen/i, /gpt-oss/i].findIndex((r) => r.test(id)) >>> 0;
-      groqModels = ids.sort((a, b) => rank(a) - rank(b)).slice(0, 3);
-      if (process.env.GROQ_MODEL) groqModels.unshift(process.env.GROQ_MODEL);
-      groqAt = Date.now();
-    } catch (e) {
-      console.error('Groq models:', e.message);
-    }
-    return groqModels;
-  }
+
+  const parseKeys = (multiEnv, singleEnv) =>
+    [...(process.env[multiEnv] || '').split(','), process.env[singleEnv] || '']
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const isCooling = (k) => (cooldowns.get(k) || 0) > Date.now();
+  const setCool = (k, ms) => cooldowns.set(k, Date.now() + ms);
 
   function cleanReply(text) {
     return text
@@ -137,61 +125,153 @@ modules['ai'] = (module, require) => {
       .trim();
   }
 
+  async function getGroqModels(key) {
+    if (groqModels.length && Date.now() - groqAt < 60 * 60 * 1000) return groqModels;
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/models', {
+        headers: { Authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(5000)
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const ids = (await res.json()).data
+        .map((m) => m.id)
+        .filter((id) => !/whisper|tts|guard|orpheus|embed|compound|allam/i.test(id));
+      const rank = (id) =>
+        [/llama.*70b/i, /gpt-oss-120b/i, /qwen/i, /gpt-oss/i].findIndex((r) => r.test(id)) >>> 0;
+      groqModels = ids.sort((a, b) => rank(a) - rank(b)).slice(0, 2);
+      if (process.env.GROQ_MODEL) groqModels.unshift(process.env.GROQ_MODEL);
+      groqAt = Date.now();
+    } catch (e) {
+      console.error('Groq models:', e.message);
+    }
+    return groqModels.length ? groqModels : [config.groqModel || 'llama-3.3-70b-versatile'];
+  }
+
+  async function callOpenAICompat({ name, url, key, model, messages, maxTokens, timeout, extra = {} }) {
+    const slot = `${name}:${model}:${key.slice(-6)}`;
+    if (isCooling(slot)) return null;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature: 0.45, ...extra }),
+        signal: AbortSignal.timeout(timeout)
+      });
+      if (res.status === 429) {
+        setCool(slot, 15 * 60 * 1000);
+        throw new Error('429 rate limit (cooling 15m)');
+      }
+      if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 180)}`);
+      const raw = (await res.json()).choices?.[0]?.message?.content || '';
+      const text = cleanReply(raw);
+      if (text) return text.slice(0, 1200);
+    } catch (e) {
+      console.error(`AI (${slot}):`, e.message);
+    }
+    return null;
+  }
+
   async function askAI(type, history, images = [], system = SYSTEM) {
-    const providers = [];
-    if (process.env.GROQ_API_KEY && !images.length) {
-      for (const model of await getGroqModels()) {
-        providers.push({
-          url: 'https://api.groq.com/openai/v1/chat/completions',
-          key: process.env.GROQ_API_KEY,
-          model,
-          extra: { max_tokens: 450, temperature: 0.45 }
-        });
-      }
-    }
-    if (process.env.GEMINI_API_KEY) {
-      const models = [config.geminiModel, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(
-        (v, i, a) => v && a.indexOf(v) === i
-      );
-      for (const model of models) {
-        providers.push({
+    const baseMessages = [{ role: 'system', content: `${system}\nنوع التكت: ${type}` }, ...history];
+    const visionMessages = images.length
+      ? baseMessages.map((m, idx) =>
+          idx !== baseMessages.length - 1
+            ? m
+            : {
+                ...m,
+                content: [
+                  { type: 'text', text: m.content },
+                  ...images.map((i) => ({
+                    type: 'image_url',
+                    image_url: { url: `data:${i.type};base64,${i.buffer.toString('base64')}` }
+                  }))
+                ]
+              }
+        )
+      : baseMessages;
+
+    const geminiKeys = parseKeys('GEMINI_API_KEYS', 'GEMINI_API_KEY');
+    const groqKeys = parseKeys('GROQ_API_KEYS', 'GROQ_API_KEY');
+    const openRouterKeys = parseKeys('OPENROUTER_API_KEYS', 'OPENROUTER_API_KEY');
+    const customKeys = parseKeys('OPENAI_COMPAT_KEYS', 'OPENAI_COMPAT_KEY');
+
+    // 1) Gemini (يدعم الصور والنصوص)
+    const geminiModels = [config.geminiModel, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(
+      (v, i, a) => v && a.indexOf(v) === i
+    );
+    for (const key of geminiKeys) {
+      for (const model of geminiModels) {
+        const out = await callOpenAICompat({
+          name: 'Gemini',
           url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-          key: process.env.GEMINI_API_KEY,
+          key,
           model,
-          extra: { max_tokens: 700, temperature: 0.45, reasoning_effort: 'low' }
+          messages: visionMessages,
+          maxTokens: 700,
+          timeout: images.length ? 30000 : 12000,
+          extra: { reasoning_effort: 'low' }
         });
+        if (out) return out;
       }
     }
 
-    const messages = [{ role: 'system', content: `${system}\nنوع التكت: ${type}` }, ...history];
-    if (images.length) {
-      const last = messages[messages.length - 1];
-      last.content = [
-        { type: 'text', text: last.content },
-        ...images.map((i) => ({
-          type: 'image_url',
-          image_url: { url: `data:${i.type};base64,${i.buffer.toString('base64')}` }
-        }))
-      ];
-    }
-
-    for (const p of providers) {
-      try {
-        const res = await fetch(p.url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p.key}` },
-          body: JSON.stringify({ model: p.model, messages, ...p.extra }),
-          signal: AbortSignal.timeout(images.length ? 30000 : 12000)
-        });
-        if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
-        const raw = (await res.json()).choices?.[0]?.message?.content || '';
-        const text = cleanReply(raw);
-        if (text) return text.slice(0, 1200);
-      } catch (e) {
-        console.error(`AI (${p.model}):`, e.message);
+    // 2) Groq (للنصوص)
+    if (!images.length && groqKeys.length) {
+      const models = await getGroqModels(groqKeys[0]);
+      for (const key of groqKeys) {
+        for (const model of models) {
+          const out = await callOpenAICompat({
+            name: 'Groq',
+            url: 'https://api.groq.com/openai/v1/chat/completions',
+            key,
+            model,
+            messages: baseMessages,
+            maxTokens: 450,
+            timeout: 12000
+          });
+          if (out) return out;
+        }
       }
     }
-    return 'لحظة، علق معي شوي. ارجع اكتبها.';
+
+    // 3) OpenRouter (تقدر تحط فيه موديلات مجانية/مدفوعة)
+    const orModels = (process.env.OPENROUTER_MODELS || process.env.OPENROUTER_MODEL || 'openrouter/free')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const key of openRouterKeys) {
+      for (const model of orModels) {
+        const out = await callOpenAICompat({
+          name: 'OpenRouter',
+          url: 'https://openrouter.ai/api/v1/chat/completions',
+          key,
+          model,
+          messages: images.length ? visionMessages : baseMessages,
+          maxTokens: 600,
+          timeout: 18000
+        });
+        if (out) return out;
+      }
+    }
+
+    // 4) أي مزود إضافي متوافق مع OpenAI
+    if (process.env.OPENAI_COMPAT_URL && customKeys.length) {
+      const model = process.env.OPENAI_COMPAT_MODEL || 'gpt-4o-mini';
+      for (const key of customKeys) {
+        const out = await callOpenAICompat({
+          name: 'CustomAI',
+          url: process.env.OPENAI_COMPAT_URL,
+          key,
+          model,
+          messages: baseMessages,
+          maxTokens: 500,
+          timeout: 15000
+        });
+        if (out) return out;
+      }
+    }
+
+    return 'الضغط عالي حالياً على كل المزودين، جرّب بعد شوي أو ناد الإدارة.';
   }
 
   module.exports = { askAI };
