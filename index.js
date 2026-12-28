@@ -23,7 +23,18 @@ modules['config'] = (module) => {
     timeZone: 'Asia/Qatar',
     groqModel: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
     geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
-    ourPartnerText: process.env.OUR_PARTNER_TEXT || '**[ Doha ]** https://discord.gg/doh'
+    ourPartnerText: process.env.OUR_PARTNER_TEXT || `**                              [  𝐃𝐨𝐡𝐚  ](https://discord.gg/doh) **        
+
+-# _ _      ⠀ ⠀ . ⠀   fragrant .      diffuse.
+  
+_ _ ⠀ ⠀⁀➴   luxurious 
+.𖥔 ݁ ˖ ✦ ‧₊˚ ⋅      .𖥔 ݁ ˖ ✦‧₊˚‧₊˚ ⋅    .𖥔 ݁  ✦ ‧₊˚ ⋅
+                             ⁀➴  elegant 
+⠀ִֶָ. ..𓂃 ࣪ ִֶָ🪽་༘࿐..𓂃࿐⠀ִֶָ. ..𓂃 ࣪ ִֶָ🪽་༘𓂃                                                                             
+                              visit us  
+
+
+||@everyone ||`
   };
 };
 
@@ -254,7 +265,7 @@ modules['images'] = (module, require) => {
 
 // ===== partner =====
 modules['partner'] = (module, require) => {
-  const { EmbedBuilder, ChannelType } = require('discord.js');
+  const { EmbedBuilder } = require('discord.js');
   const config = require('./config');
   const stats = require('./stats');
   const { isStaff } = require('./utils');
@@ -269,26 +280,6 @@ modules['partner'] = (module, require) => {
         .map((l) => l.replace(/[*_`>#|~-]|@everyone|@here|https?:\/\/\S+/g, '').trim())
         .find(Boolean) || 'إعلان بارتنر'
     ).slice(0, 100);
-
-  async function publishToChannel(client, channelId, embed, fallbackTitle) {
-    const room = await client.channels.fetch(channelId).catch(() => null);
-    if (!room) throw new Error(`Channel ${channelId} not found`);
-
-    if (room.type === ChannelType.GuildForum) {
-      await room.threads.create({
-        name: (embed.title || fallbackTitle || 'إعلان بارتنر').slice(0, 95),
-        message: { embeds: [embed] }
-      });
-      return;
-    }
-
-    if (room.isTextBased()) {
-      await room.send({ embeds: [embed] });
-      return;
-    }
-
-    throw new Error(`Unsupported channel type: ${room.type}`);
-  }
 
   async function submit(message, text) {
     const room = await message.client.channels.fetch(config.partnerReviewRoomId);
@@ -350,15 +341,20 @@ modules['partner'] = (module, require) => {
     let sentToTicketOk = true;
 
     if (approved) {
-      try {
-        const memberEmbed = new EmbedBuilder()
-          .setTitle(embed.title || 'إعلان بارتنر')
-          .setDescription((embed.description || '').slice(0, 4000))
-          .addFields({ name: 'العضو', value: `<@${authorId}>` });
-        await publishToChannel(message.client, config.adminRoomId, memberEmbed, embed.title);
-      } catch (e) {
+      const staffRoom = await message.client.channels.fetch(config.adminRoomId).catch(() => null);
+      if (staffRoom?.isTextBased()) {
+        try {
+          const rawText = (embed.description || '').slice(0, 1850);
+          await staffRoom.send({
+            content: `✅ بارتنر مقبول من <@${authorId}>\n${rawText}`,
+            allowedMentions: { parse: [] }
+          });
+        } catch (e) {
+          sentToStaffOk = false;
+          console.error('Partner staff send error:', e.message);
+        }
+      } else {
         sentToStaffOk = false;
-        console.error('Partner staff send error:', e.message);
       }
 
       const ticket = await message.client.channels.fetch(ticketId).catch(() => null);
@@ -366,7 +362,7 @@ modules['partner'] = (module, require) => {
         try {
           await ticket.send({
             content: `<@${authorId}> تم قبول البارتنر ✅ هذا إعلاننا انشره في سيرفرك:\n${config.ourPartnerText}`,
-            allowedMentions: { users: [authorId] }
+            allowedMentions: { users: [authorId], parse: ['everyone'] }
           });
         } catch (e) {
           sentToTicketOk = false;
