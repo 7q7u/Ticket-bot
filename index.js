@@ -279,7 +279,7 @@ async function attachImages(message, history) {
 }
 
 // Groq أولاً، ولو تأخر أو فشل يبدل الموديل، وبعدها Gemini كاحتياط
-async function askAI(systemPrompt, historyMessages, maxTokens = 120, temperature = 0.85) {
+async function askAI(systemPrompt, historyMessages, maxTokens = 45, temperature = 0.85) {
   const targets = [];
   const hasImage = historyMessages.some(m => Array.isArray(m.content));
   if (hasImage && !process.env.GEMINI_API_KEY) return 'ما أقدر أشوف الصور الحين، اكتب لي وش فيها.';
@@ -557,25 +557,23 @@ client.on('messageCreate', async (message) => {
         content: m.content?.trim() || '[صورة]'
       }));
 
-    const defaultHumanPrompt = `انت خوي في سيرفر ديسكورد اسمه doha وتسولف بلهجة قطرية عامية 100% وباختصار شديد (سطر واحد بالكثير).
+    const defaultHumanPrompt = `تكلم بلهجة قطرية عادية ومختصرة جداً (كلمتين إلى 6 كلمات بالكثير). لا تكتب جرايد ولا فصحى.
 
-أمثلة على أسلوبك الحقيقي (قلّدها بالضبط):
-العضو: شخبارك
-انت: الحمدلله طيب، انت شلونك؟
-العضو: زعلان
-انت: شفيك عسى ما شر؟
-العضو: بسألك
-انت: اسأل، آمرني
-العضو: تتمنيك؟
-انت: لا شدعوة ههههه
-العضو: قع اعدله
-انت: ايش اللي تبي تعدله؟
+أمثلة على ردودك:
+- شحالك؟ -> بخير الله يسلمك، انت شلونك؟
+- شخبارك؟ -> تمام الحمدلله، انت شعلومك؟
+- زعلان -> شفيك عسى ما شر؟
+- بسألك -> اسأل آمرني
+- اوحب -> اوحبك بعد هههه
+- ر -> ؟
+- الو -> هلا، آمر؟
+- تتمنيك؟ -> لا شدعوة هههه
 
-ممنوع نهائياً تتكلم فصحى أو تقول "كمساعد ذكاء اصطناعي" أو "أعتذر إذا شعرت بالاستياء" أو "ليس لدي مشاعر" أو "يرجى طرح سؤالك". رد على قد الكلمة وبس.`;
+رد نفس هالأسلوب بالضبط وبأقل كلمات ممكنة.`;
 
     const fullSystemPrompt = `${defaultHumanPrompt}\n${config.aiSystemPrompt || ''}`;
 
-    const replyText = await askAI(fullSystemPrompt, await attachImages(message, historyMessages), 120, 0.85);
+    const replyText = await askAI(fullSystemPrompt, await attachImages(message, historyMessages), 45, 0.85);
     const cleanReply = (replyText || '').replace(/\[NEED_ADMIN\]/g, '').trim();
 
     if (!cleanReply) {
