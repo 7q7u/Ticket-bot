@@ -48,6 +48,11 @@ modules['utils'] = (module, require) => {
     (member.permissions.has(PermissionsBitField.Flags.Administrator) ||
       member.roles.cache.has(config.staffRoleId));
 
+  const isOwner = (userOrMember) => {
+    const id = userOrMember?.id || userOrMember?.user?.id;
+    return !!id && id === config.ownerId;
+  };
+
   const logRoom = (guild) =>
     guild?.channels.cache.find((c) => c.name === config.ticketLogRoomName && c.isTextBased());
 
@@ -61,7 +66,7 @@ modules['utils'] = (module, require) => {
     }
   };
 
-  module.exports = { isStaff, logRoom, getOwner, sendLongDM };
+  module.exports = { isStaff, isOwner, logRoom, getOwner, sendLongDM };
 };
 
 // ===== stats =====
@@ -438,25 +443,24 @@ modules['tickets'] = (module, require) => {
     const state = tickets.get(message.channel.id) || { type: 'سبورت', counted: false, called: 0 };
     tickets.set(message.channel.id, state);
 
-    const last = [...(await message.channel.messages.fetch({ limit: 50, before: message.id }).catch(() => new Map())).values()];
-    const staffIds = new Set();
-    for (const id of new Set(last.filter((m) => !m.author.bot).map((m) => m.author.id))) {
-      const member = await message.guild.members.fetch(id).catch(() => null);
-      if (isStaff(member)) staffIds.add(id);
-    }
+    const fetched = await message.channel.messages.fetch({ limit: 50, before: message.id }).catch(() => new Map());
+    const humanPrev = [...fetched.values()].filter((m) => !m.author.bot);
+
+    // كل البشر النشطين في التكت (بمن فيهم كاتب الرسالة الحالية) بدون تفريق بين أونر وعضو
+    const activeHumans = new Set([message.author.id, ...humanPrev.slice(0, 12).map((m) => m.author.id)]);
+    const twoOrMoreHumans = activeHumans.size >= 2;
+
+    // كم رسالة كتبها نفس الشخص ورا بعض منذ آخر رسالة من بشري آخر
+    const lastOtherIdx = humanPrev.findIndex((m) => m.author.id !== message.author.id);
+    const streakFromAuthor = 1 + (lastOtherIdx === -1 ? humanPrev.length : lastOtherIdx);
 
     let quiet = false;
-    if (isStaff(message.member)) {
-      const hasOtherMember = last.some((m) => !m.author.bot && m.author.id !== message.author.id);
-      quiet = hasOtherMember;
-    } else {
-      const lastStaff = last.findIndex((m) => staffIds.has(m.author.id) && m.author.id !== message.author.id);
-      if (lastStaff >= 0) {
-        const waiting = 1 + last.slice(0, lastStaff).filter((m) => m.author.id === message.author.id).length;
-        quiet = waiting < 5;
-      }
+    if (twoOrMoreHumans) {
+      quiet = streakFromAuthor < 5;
     }
     if (mentioned) quiet = false;
+
+    const staffSender = isStaff(message.member);
 
     if (CLOSE.test(text) && !quiet) {
       return message.reply({
@@ -469,7 +473,7 @@ modules['tickets'] = (module, require) => {
       });
     }
 
-    if (CALL.test(text)) {
+    if (CALL.test(text) && !staffSender) {
       if (Date.now() - state.called < 5 * 60 * 1000) {
         return message.reply('استدعيت الإدارة قبل شوي، انتظرهم.');
       }
@@ -499,10 +503,10 @@ modules['tickets'] = (module, require) => {
     if (quiet) return;
 
     await message.channel.sendTyping().catch(() => {});
-    const recent = await message.channel.messages.fetch({ limit: 12, before: message.id }).catch(() => new Map());
-    const history = [...recent.values()]
+    const history = [...fetched.values()]
       .reverse()
       .filter((m) => m.content && (m.author.id === botId || m.author.id === message.author.id))
+      .slice(-12)
       .map((m) => ({ role: m.author.id === botId ? 'assistant' : 'user', content: m.content }));
 
     const images = (await imagesJob)
