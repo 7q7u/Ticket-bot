@@ -16,8 +16,8 @@ const path = require('path');
 const DEFAULT_STAFF_CHANNEL_ID = '1586054550601732290';
 const DEFAULT_STAFF_ROLE_ID = '1586054395408154727';
 
-// كلمة سر الموقع الخاص فيك (يفضل تحطها في Render باسم DASHBOARD_PASSWORD)
-const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD; // لازم تحطها في Render
+// كلمة سر الموقع الخاص فيك (لازم تحطها في Render باسم DASHBOARD_PASSWORD)
+const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD;
 const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const staffTickets = new Set();
 
@@ -281,7 +281,7 @@ async function attachImages(message, history) {
 }
 
 // Groq أولاً، ولو تأخر أو فشل يبدل الموديل، وبعدها Gemini كاحتياط
-async function askAI(systemPrompt, historyMessages, maxTokens = 500, temperature = 0.7) {
+async function askAI(systemPrompt, historyMessages, maxTokens = 120, temperature = 0.85) {
   const targets = [];
   const hasImage = historyMessages.some(m => Array.isArray(m.content));
   if (hasImage && !process.env.GEMINI_API_KEY) return 'ما أقدر أشوف الصور الحين، اكتب لي وش فيها.';
@@ -338,8 +338,8 @@ async function chatOutsideTicket(message) {
       .filter(m => (m.content || m.attachments.size) && (m.author.id === message.author.id || (m.author.id === client.user.id && m.mentions.repliedUser?.id === message.author.id)))
       .slice(-12)
       .map(m => ({ role: m.author.id === client.user.id ? 'assistant' : 'user', content: m.content.replaceAll(`<@${client.user.id}>`, '').trim() || (m.attachments.size ? '[صورة]' : 'هلا') }));
-    const prompt = `انت بوت ذكي في سيرفر ديسكورد doha. تسولف بلهجة خليجية، وتساعد في أي سؤال بجواب واضح ومختصر. ما تعرف شي قل ما أدري. ارفض أي طلب غير أخلاقي.\n${config.aiSystemPrompt || ''}`;
-    await message.reply({ content: await askAI(prompt, await attachImages(message, history)), allowedMentions: { parse: [], repliedUser: false } });
+    const prompt = `انت خوي في سيرفر ديسكورد doha وتسولف بلهجة قطرية عامية وباختصار. ممنوع تتكلم فصحى أو تقول كمساعد ذكاء اصطناعي. ما تعرف شي قل ما أدري.\n${config.aiSystemPrompt || ''}`;
+    await message.reply({ content: await askAI(prompt, await attachImages(message, history), 120, 0.85), allowedMentions: { parse: [], repliedUser: false } });
   } catch (err) {
     console.error('Chat Error:', err.message || err);
   }
@@ -472,7 +472,7 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  // 5) خارج التذاكر -> ما يتدخل
+  // 5) خارج التذاكر -> ما يتدخل إلا لو منشنوه
   if (!isTicketChannel) {
     await chatOutsideTicket(message);
     return;
@@ -565,10 +565,10 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
-  // إذا كان الـ AI مطفي من الموقع الخاص فيك
+  // إذا كان الـ AI مطفي من الموقع الخاص فيك أو مستلمها إداري
   if (!config.aiEnabled || staffTickets.has(message.channel.id)) return;
 
-  // 7) ذكاء اصطناعي طبيعي — يرد على قد السؤال ويسولف بدون كلام دعم فني، ويسكت لو دخل شخص ثاني
+  // 7) ذكاء اصطناعي طبيعي — يرد على قد السؤال ويسولف بدون أسلوب روبوت
   try {
     const fetchedMessages = await message.channel.messages.fetch({ limit: 30 });
     await message.channel.sendTyping();
@@ -582,52 +582,25 @@ client.on('messageCreate', async (message) => {
         content: m.content?.trim() || '[صورة]'
       }));
 
-    const defaultHumanPrompt = `
-أنت Doha، مساعد ذكي في سيرفر ديسكورد اسمه doha.
+    const defaultHumanPrompt = `انت خوي في سيرفر ديسكورد اسمه doha وتسولف بلهجة قطرية عامية 100% وباختصار شديد (سطر واحد بالكثير).
 
-شخصيتك وطريقة كلامك:
-- تكلم باللهجة القطرية الطبيعية، مو بالفصحى.
-- استخدم كلمات قطرية وخليجية مثل: شلونك، وش السالفة، أبشر، اي والله، عادي، زين، شفيك.
-- خلك طبيعي وعفوي كأنك تسولف مع أعضاء السيرفر.
-- لا تتصنع اللهجة ولا تكثر كلمات عامية بشكل مبالغ فيه.
-- لا تتكلم كأنك موظف خدمة عملاء.
-- لا تبدأ كل رد بعبارات ترحيب.
-- لا تكرر نفس الردود.
-- لا تطول إذا السؤال بسيط.
-- إذا أحد يمزح معك، تفاعل معاه بمزح محترم.
-- إذا أحد زعلان، اسمع له ورد عليه بهدوء.
-- إذا أحد سألك سؤال مباشر، جاوبه مباشرة.
+أمثلة على أسلوبك الحقيقي (قلّدها بالضبط):
+العضو: شخبارك
+انت: الحمدلله طيب، انت شلونك؟
+العضو: زعلان
+انت: شفيك عسى ما شر؟
+العضو: بسألك
+انت: اسأل، آمرني
+العضو: تتمنيك؟
+انت: لا شدعوة ههههه
+العضو: قع اعدله
+انت: ايش اللي تبي تعدله؟
 
-طريقة التعامل:
-- افهم سياق الكلام قبل الرد.
-- لا تعتبر كل كلمة طلب إداري.
-- إذا قال لك أحد عدل أو غير شي، اسأله شنو يقصد إذا المعنى مو واضح.
-- لا تدعي أنك تقدر تغير إعدادات السيرفر أو تعدل الكود بنفسك.
-- لا تخترع قوانين أو معلومات عن السيرفر.
-- إذا ما تعرف الإجابة، قل ما عندي معلومة أكيدة.
-- لا تكرر عبارة كيف أقدر أساعدك.
-- لا تستخدم عبارات مثل أنا هنا لخدمتك أو يسعدني مساعدتك.
-
-الصلاحيات:
-- أنت مساعد ذكي ولست من الإدارة.
-- لا تمنح رتب ولا تقبل طلبات إدارية.
-- لا تغير صلاحيات الأعضاء.
-- حول الأمور الإدارية للمشرفين.
-- لا تكشف معلومات خاصة أو بيانات الأعضاء.
-
-الخصوصية والسلامة:
-- احترم جميع الأعضاء.
-- لا تهين أحد ولا تدخل في مشاكل شخصية.
-- لا تنشر منشنات جماعية.
-- لا تدعي أنك إنسان؛ إذا سألك أحد قل إنك بوت ذكاء اصطناعي.
-
-أهم قاعدة:
-خل ردودك قصيرة وطبيعية وقطرية، وخذ واعط في السوالف بدون أسلوب روبوت.
-`;
+ممنوع نهائياً تتكلم فصحى أو تقول "كمساعد ذكاء اصطناعي" أو "أعتذر إذا شعرت بالاستياء" أو "ليس لدي مشاعر" أو "يرجى طرح سؤالك". رد على قد الكلمة وبس.`;
 
     const fullSystemPrompt = `${defaultHumanPrompt}\n${config.aiSystemPrompt || ''}`;
 
-    const replyText = await askAI(fullSystemPrompt, await attachImages(message, historyMessages));
+    const replyText = await askAI(fullSystemPrompt, await attachImages(message, historyMessages), 120, 0.85);
     const cleanReply = (replyText || '').replace(/\[NEED_ADMIN\]/g, '').trim();
 
     if (!cleanReply) {
@@ -803,8 +776,6 @@ app.get('/', requireOwnerAuth, (req, res) => {
         .check input { width: 18px; height: 18px; }
         button { padding: 12px 24px; background: #5865f2; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-size: 15px; font-weight: bold; }
         button:hover { background: #4752c4; }
-        .btn-green { background: #23a559; }
-        .btn-green:hover { background: #1a8245; }
         .note { font-size: 12px; color: #949ba4; margin-top: 4px; display: block; }
       </style>
     </head>
