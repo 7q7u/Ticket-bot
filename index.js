@@ -400,23 +400,7 @@ client.on('messageCreate', async (message) => {
   }
 
   // 3) أوامر الإدارة المختصرة (تبدأ بـ -)
-  // يتعلم من ردود الإدارة بصمت إذا كان فيه شخصين في التكت
   if (isAdmin) {
-    try {
-      const recent = await message.channel.messages.fetch({ limit: 5 });
-      const lastUserMsg = recent.find(m => !m.author.bot && m.author.id !== message.author.id);
-      if (lastUserMsg && lastUserMsg.content && message.content.length > 3) {
-        const memory = loadMemory();
-        memory.push({
-          q: lastUserMsg.content.slice(0, 150),
-          a: message.content.slice(0, 250)
-        });
-        saveMemory(memory);
-      }
-    } catch (e) {
-      console.error('Memory save error:', e);
-    }
-  } 
     // -pr بارتنر
     if (msgLower === '-pr') {
       const partnerMsg = config.partnerText || DEFAULT_PARTNER_TEXT;
@@ -511,7 +495,7 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
-  // إذا اللي كتب إداري: يسكت البوت ويتعلم من أسلوب رده
+  // يتعلم من ردود الإدارة بصمت إذا كان فيه شخصين في التكت (بدون ما يسكت لو الإداري لحاله)
   if (isAdmin) {
     try {
       const recent = await message.channel.messages.fetch({ limit: 5 });
@@ -527,15 +511,14 @@ client.on('messageCreate', async (message) => {
     } catch (e) {
       console.error('Memory save error:', e);
     }
-    return;
   }
 
-  // 7) ذكاء اصطناعي بشري طبيعي 100% — يرد من أول رسالة ويسكت فوراً لو دخل شخص ثاني
+  // 7) ذكاء اصطناعي بشري طبيعي 100% — يرد على أي أحد من أول رسالة ويسكت فوراً لو دخل شخص ثاني
   try {
     const fetchedMessages = await message.channel.messages.fetch({ limit: 8 });
     const humanMessages = Array.from(fetchedMessages.values()).filter(m => !m.author.bot);
 
-    // إذا دخل شخص ثاني أو إداري وتدخل في المحادثة -> يسكت فوراً
+    // إذا دخل شخص ثاني وتدخل في المحادثة (صار فيه شخصين مختلفين غير البوت) -> يسكت فوراً
     const uniqueHumans = new Set(humanMessages.map(m => m.author.id));
     if (uniqueHumans.size >= 2) return;
 
