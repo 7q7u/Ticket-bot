@@ -400,7 +400,23 @@ client.on('messageCreate', async (message) => {
   }
 
   // 3) أوامر الإدارة المختصرة (تبدأ بـ -)
+  // يتعلم من ردود الإدارة بصمت إذا كان فيه شخصين في التكت
   if (isAdmin) {
+    try {
+      const recent = await message.channel.messages.fetch({ limit: 5 });
+      const lastUserMsg = recent.find(m => !m.author.bot && m.author.id !== message.author.id);
+      if (lastUserMsg && lastUserMsg.content && message.content.length > 3) {
+        const memory = loadMemory();
+        memory.push({
+          q: lastUserMsg.content.slice(0, 150),
+          a: message.content.slice(0, 250)
+        });
+        saveMemory(memory);
+      }
+    } catch (e) {
+      console.error('Memory save error:', e);
+    }
+  } 
     // -pr بارتنر
     if (msgLower === '-pr') {
       const partnerMsg = config.partnerText || DEFAULT_PARTNER_TEXT;
