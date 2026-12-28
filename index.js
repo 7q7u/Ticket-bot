@@ -27,7 +27,7 @@ const configPath = path.join(__dirname, 'config.json');
 let availableModelsCache = [];
 let exhaustedModels = new Set();
 
-// تخزين مؤقتات الدقيقتين للتكتات المفتوحة (عشان ما يتكرر التنبيه أو ينلغي لو دخل إداري)
+// تخزين مؤقتات الدقيقتين للتكتات المفتوحة
 const ticketWaitTimers = new Map();
 const ticketNotifiedSet = new Set();
 
@@ -143,11 +143,9 @@ function scheduleWaitAlert(guild, ticketChannel, user) {
     ticketWaitTimers.delete(ticketChannel.id);
     if (ticketNotifiedSet.has(ticketChannel.id)) return;
 
-    // تأكد إن التكت للحين موجود
     const stillExists = await guild.channels.fetch(ticketChannel.id).catch(() => null);
     if (!stillExists) return;
 
-    // تأكد إنه ما دخل شخص ثاني غير صاحب التكت
     const recent = await stillExists.messages.fetch({ limit: 15 }).catch(() => null);
     if (recent) {
       const humans = new Set(Array.from(recent.values()).filter(m => !m.author.bot).map(m => m.author.id));
@@ -323,28 +321,6 @@ async function askAI(systemPrompt, historyMessages, maxTokens = 120, temperature
   return 'معليش، الضغط عالي الحين. جرّب بعد دقيقة، أو اكتب "ستاف" في تذكرتك.';
 }
 
-// سوالف برا التكتات (منشن أو رد على البوت)
-const cooldowns = new Map();
-async function chatOutsideTicket(message) {
-  const config = loadConfig();
-  if (!config.aiEnabled || !message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true })) return;
-  if (Date.now() - (cooldowns.get(message.author.id) || 0) < 4000) return;
-  cooldowns.set(message.author.id, Date.now());
-  try {
-    await message.channel.sendTyping();
-    const fetched = await message.channel.messages.fetch({ limit: 30 });
-    // بس رسائل هذا العضو وردود البوت عليه
-    const history = [...fetched.values()].reverse()
-      .filter(m => (m.content || m.attachments.size) && (m.author.id === message.author.id || (m.author.id === client.user.id && m.mentions.repliedUser?.id === message.author.id)))
-      .slice(-12)
-      .map(m => ({ role: m.author.id === client.user.id ? 'assistant' : 'user', content: m.content.replaceAll(`<@${client.user.id}>`, '').trim() || (m.attachments.size ? '[صورة]' : 'هلا') }));
-    const prompt = `انت خوي في سيرفر ديسكورد doha وتسولف بلهجة قطرية عامية وباختصار. ممنوع تتكلم فصحى أو تقول كمساعد ذكاء اصطناعي. ما تعرف شي قل ما أدري.\n${config.aiSystemPrompt || ''}`;
-    await message.reply({ content: await askAI(prompt, await attachImages(message, history), 120, 0.85), allowedMentions: { parse: [], repliedUser: false } });
-  } catch (err) {
-    console.error('Chat Error:', err.message || err);
-  }
-}
-
 // إعداد بوت ديسكورد
 const client = new Client({
   intents: [
@@ -373,7 +349,7 @@ client.on('messageCreate', async (message) => {
     message.member.roles?.cache?.has(staffRoleId) ||
     message.member.permissions.has(PermissionFlagsBits.Administrator);
 
-  // 2) أمر إرسال زر فتح التذكرة (للإدارة فقط)
+  // أمر إرسال زر فتح التذكرة (للإدارة فقط)
   if (msgLower === '!setup-tickets' && isAdmin) {
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
@@ -389,7 +365,7 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
-  // 3) أوامر الإدارة المختصرة (تبدأ بـ -)
+  // أوامر الإدارة المختصرة (تبدأ بـ -)
   if (isAdmin) {
     if (msgLower === '-pr') {
       await message.channel.send({
@@ -438,8 +414,13 @@ client.on('messageCreate', async (message) => {
     message.channel.type === ChannelType.GuildText &&
     message.channel.name?.startsWith('ticket-');
 
-  // 4) أوامر قفل وحذف التكت (للإدارة داخل التكت)
-  if (isTicketChannel && isAdmin) {
+  // خارج التذاكر -> يسكت تماماً ولا يرد على أي أحد حتى لو منشنوه
+  if (!isTicketChannel) {
+    return;
+  }
+
+  // أوامر قفل وحذف التكت (للإدارة داخل التكت)
+  if (isAdmin) {
     if (msgLower === '-close') {
       cancelWaitAlert(message.channel.id);
       const overwrites = message.channel.permissionOverwrites.cache;
@@ -470,26 +451,20 @@ client.on('messageCreate', async (message) => {
       setTimeout(() => message.channel.delete().catch(() => {}), 2500);
       return;
     }
-  }
 
-  // 5) خارج التذاكر -> ما يتدخل إلا لو منشنوه
-  if (!isTicketChannel) {
-    await chatOutsideTicket(message);
-    return;
-  }
+    if (msgLower === '-take') {
+      staffTickets.add(message.channel.id);
+      ticketNotifiedSet.add(message.channel.id);
+      cancelWaitAlert(message.channel.id);
+      await message.reply({ content: 'تم استلام التذكرة من الإدارة. لإعادة تشغيل Doha اكتب -ai.', allowedMentions: { parse: [] } });
+      return;
+    }
 
-  // أوامر التحكم بتدخل الإدارة والذكاء الاصطناعي داخل التكت
-  if (isAdmin && msgLower === '-take') {
-    staffTickets.add(message.channel.id);
-    ticketNotifiedSet.add(message.channel.id);
-    cancelWaitAlert(message.channel.id);
-    await message.reply({ content: 'تم استلام التذكرة من الإدارة. لإعادة تشغيل Doha اكتب -ai.', allowedMentions: { parse: [] } });
-    return;
-  }
-  if (isAdmin && msgLower === '-ai') {
-    staffTickets.delete(message.channel.id);
-    await message.reply({ content: 'رجعنا! Doha جاهز يكمل معاكم.', allowedMentions: { parse: [] } });
-    return;
+    if (msgLower === '-ai') {
+      staffTickets.delete(message.channel.id);
+      await message.reply({ content: 'رجعنا! Doha جاهز يكمل معاكم.', allowedMentions: { parse: [] } });
+      return;
+    }
   }
 
   // جدولة تنبيه الانتظار فقط إذا ما استلمها إداري
@@ -501,7 +476,7 @@ client.on('messageCreate', async (message) => {
     cancelWaitAlert(message.channel.id);
   }
 
-  // 6) داخل التكت: استدعاء الإدارة في روم الإدارة ومنشن رتبة الستاف عند الطلب
+  // استدعاء الإدارة في روم الإدارة ومنشن رتبة الستاف عند الطلب
   if (
     msgLower.includes('ابي اداري') ||
     msgLower.includes('أبي إداري') ||
@@ -568,7 +543,7 @@ client.on('messageCreate', async (message) => {
   // إذا كان الـ AI مطفي من الموقع الخاص فيك أو مستلمها إداري
   if (!config.aiEnabled || staffTickets.has(message.channel.id)) return;
 
-  // 7) ذكاء اصطناعي طبيعي — يرد على قد السؤال ويسولف بدون أسلوب روبوت
+  // ذكاء اصطناعي طبيعي داخل التكتات فقط
   try {
     const fetchedMessages = await message.channel.messages.fetch({ limit: 30 });
     await message.channel.sendTyping();
@@ -673,7 +648,6 @@ client.on('interactionCreate', async (interaction) => {
         allowedMentions: { parse: [], repliedUser: false }
       });
 
-      // تشغيل مؤقت الدقيقتين تلقائياً من أول ما ينفتح التكت
       scheduleWaitAlert(interaction.guild, ticketChannel, interaction.user);
 
       await interaction.editReply(`تم فتح تذكرتك بنجاح: ${ticketChannel}`);
@@ -837,7 +811,6 @@ app.get('/', requireOwnerAuth, (req, res) => {
 
         <button type="submit">💾 حفظ جميع التعديلات فوراً</button>
       </form>
-
     </body>
     </html>
   `);
