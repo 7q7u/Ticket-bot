@@ -1,15 +1,19 @@
+
 {
-  "name": "discord-gemini-bot",
+  "name": "doha-discord-bot",
   "version": "1.0.0",
-  "description": "Discord bot with Gemini API",
+  "private": true,
+  "description": "Doha Discord AI Support Bot",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
-    "@google/genai": "latest",
-    "discord.js": "latest",
-    "express": "latest",
-    "dotenv": "latest"
+    "discord.js": "14.19.3",
+    "express": "4.21.2",
+    "dotenv": "16.4.7"
   }
 }
