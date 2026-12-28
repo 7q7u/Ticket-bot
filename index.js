@@ -59,11 +59,36 @@ const SYSTEM = `أنت بوت الدعم في سيرفر doha. رد بلهجة �
 إذا ما تعرف الجواب قل إن الإدارة بتفيده، ولا تألف قوانين أو وعود. ارفض أي طلب أو صورة غير أخلاقية.
 ما تقدر تصنع أو تعدل صور.`;
 
+// يجيب الموديلات المتاحة من Groq بدل اسم ثابت ممكن يختفي
+let groqModels = [], groqAt = 0;
+async function getGroqModels() {
+  if (groqModels.length && Date.now() - groqAt < 60 * 60 * 1000) return groqModels;
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    const ids = (await res.json()).data.map((m) => m.id)
+      .filter((id) => !/whisper|tts|guard|orpheus|embed|compound|allam/i.test(id));
+    const rank = (id) => [/qwen/i, /gpt-oss-120b/i, /llama.*70b/i, /gpt-oss/i].findIndex((r) => r.test(id)) >>> 0;
+    groqModels = ids.sort((a, b) => rank(a) - rank(b)).slice(0, 3);
+    if (process.env.GROQ_MODEL) groqModels.unshift(process.env.GROQ_MODEL);
+    groqAt = Date.now();
+    console.log('موديلات Groq:', groqModels.join(', '));
+  } catch (e) {
+    console.error('Groq models:', e.message);
+  }
+  return groqModels;
+}
+
 // images: [{ buffer, type }]
 async function askAI(type, history, images = []) {
   const providers = [];
   if (process.env.GROQ_API_KEY && !images.length) {
-    providers.push({ url: 'https://api.groq.com/openai/v1/chat/completions', key: process.env.GROQ_API_KEY, model: config.groqModel, extra: { max_tokens: 600 } });
+    for (const model of await getGroqModels()) {
+      providers.push({ url: 'https://api.groq.com/openai/v1/chat/completions', key: process.env.GROQ_API_KEY, model, extra: { max_tokens: 1500 } });
+    }
   }
   if (process.env.GEMINI_API_KEY) {
     providers.push({ url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', key: process.env.GEMINI_API_KEY, model: config.geminiModel, extra: { max_tokens: 2000, reasoning_effort: 'low' } });
@@ -86,7 +111,7 @@ async function askAI(type, history, images = []) {
         signal: AbortSignal.timeout(images.length ? 25000 : 10000)
       });
       if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
-      const text = (await res.json()).choices?.[0]?.message?.content?.trim();
+      const text = (await res.json()).choices?.[0]?.message?.content?.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
       if (text) return text.slice(0, 1800);
     } catch (e) {
       console.error(`AI (${p.model}):`, e.message);
