@@ -1,4 +1,4 @@
-// بوت doha - بناء نهائي متكامل في ملف واحد (index.js)
+// بوت doha - ملف واحد نهائي كامل (index.js)
 const modules = {}, loaded = {};
 function load(name) {
   if (!name.startsWith('.')) return require(name);
@@ -22,7 +22,8 @@ modules['config'] = (module) => {
     ticketLogRoomName: 'ticket-log',
     timeZone: 'Asia/Qatar',
     groqModel: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
-    geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash'
+    geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    ourPartnerText: process.env.OUR_PARTNER_TEXT || '**[ Doha ]** https://discord.gg/doh'
   };
 };
 
@@ -253,7 +254,7 @@ modules['images'] = (module, require) => {
 
 // ===== partner =====
 modules['partner'] = (module, require) => {
-  const { EmbedBuilder } = require('discord.js');
+  const { EmbedBuilder, ChannelType } = require('discord.js');
   const config = require('./config');
   const stats = require('./stats');
   const { isStaff } = require('./utils');
@@ -268,6 +269,26 @@ modules['partner'] = (module, require) => {
         .map((l) => l.replace(/[*_`>#|~-]|@everyone|@here|https?:\/\/\S+/g, '').trim())
         .find(Boolean) || 'إعلان بارتنر'
     ).slice(0, 100);
+
+  async function publishToChannel(client, channelId, embed, fallbackTitle) {
+    const room = await client.channels.fetch(channelId).catch(() => null);
+    if (!room) throw new Error(`Channel ${channelId} not found`);
+
+    if (room.type === ChannelType.GuildForum) {
+      await room.threads.create({
+        name: (embed.title || fallbackTitle || 'إعلان بارتنر').slice(0, 95),
+        message: { embeds: [embed] }
+      });
+      return;
+    }
+
+    if (room.isTextBased()) {
+      await room.send({ embeds: [embed] });
+      return;
+    }
+
+    throw new Error(`Unsupported channel type: ${room.type}`);
+  }
 
   async function submit(message, text) {
     const room = await message.client.channels.fetch(config.partnerReviewRoomId);
@@ -325,28 +346,59 @@ modules['partner'] = (module, require) => {
     if (yes === no) return;
     const approved = yes > no;
 
+    let sentToStaffOk = true;
+    let sentToTicketOk = true;
+
     if (approved) {
-      const room = await message.client.channels.fetch(config.partnerPublishRoomId).catch(() => null);
-      if (room?.isTextBased()) {
-        await room.send({
-          embeds: [new EmbedBuilder().setTitle(embed.title).setDescription(embed.description)]
-        });
+      try {
+        const memberEmbed = new EmbedBuilder()
+          .setTitle(embed.title || 'إعلان بارتنر')
+          .setDescription((embed.description || '').slice(0, 4000))
+          .addFields({ name: 'العضو', value: `<@${authorId}>` });
+        await publishToChannel(message.client, config.adminRoomId, memberEmbed, embed.title);
+      } catch (e) {
+        sentToStaffOk = false;
+        console.error('Partner staff send error:', e.message);
+      }
+
+      const ticket = await message.client.channels.fetch(ticketId).catch(() => null);
+      if (ticket?.isTextBased()) {
+        try {
+          await ticket.send({
+            content: `<@${authorId}> تم قبول البارتنر ✅ هذا إعلاننا انشره في سيرفرك:\n${config.ourPartnerText}`,
+            allowedMentions: { users: [authorId] }
+          });
+        } catch (e) {
+          sentToTicketOk = false;
+          console.error('Partner ticket send error:', e.message);
+        }
+      } else {
+        sentToTicketOk = false;
+      }
+    } else {
+      const ticket = await message.client.channels.fetch(ticketId).catch(() => null);
+      if (ticket?.isTextBased()) {
+        await ticket
+          .send({
+            content: `<@${authorId}> ما انقبل إعلان البارتنر ❌`,
+            allowedMentions: { users: [authorId] }
+          })
+          .catch(() => {});
       }
     }
-    await message.edit({
-      embeds: [
-        EmbedBuilder.from(embed).setFooter({
-          text: `${approved ? 'مقبول' : 'مرفوض'} ✅ ${yes} - ❌ ${no}`
-        })
-      ]
-    });
-    stats.add(approved ? 'partnersApproved' : 'partnersRejected');
 
-    const ticket = await message.client.channels.fetch(ticketId).catch(() => null);
-    await ticket?.send({
-      content: `<@${authorId}> ${approved ? 'انقبل إعلانك ونشرناه ✅' : 'ما انقبل إعلان البارتنر ❌'}`,
-      allowedMentions: { users: [authorId] }
-    });
+    const allOk = !approved || (sentToStaffOk && sentToTicketOk);
+    await message
+      .edit({
+        embeds: [
+          EmbedBuilder.from(embed).setFooter({
+            text: `${approved ? (allOk ? 'مقبول' : 'مقبول - تحقق من اللوج') : 'مرفوض'} ✅ ${yes} - ❌ ${no}`
+          })
+        ]
+      })
+      .catch(() => {});
+
+    stats.add(approved ? 'partnersApproved' : 'partnersRejected');
   }
 
   async function onReaction(reaction, user) {
