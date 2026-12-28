@@ -1,4 +1,4 @@
-// بوت doha - ملف واحد نهائي (تحليل شامل للكل بدون موافقات)
+// بوت doha - بناء نهائي متكامل في ملف واحد (index.js)
 const modules = {}, loaded = {};
 function load(name) {
   if (!name.startsWith('.')) return require(name);
@@ -83,9 +83,10 @@ modules['stats'] = (module) => {
 modules['ai'] = (module, require) => {
   const config = require('./config');
 
-  const SYSTEM = `انت Doha ai، تسولف في تذاكر سيرفر doha بلهجة قطرية عفوية مثل ما يسولف الربع.
-رد على قد الرسالة وبشكل طبيعي. ممنوع كلام خدمة العملاء مثل "كيف أقدر أساعدك" أو "تبي شي ثاني".
-إذا أحد سألك هل أنت بوت قل إيه. لا تألف قوانين أو وعود، وارفض أي طلب أو صورة غير أخلاقية. ما تقدر تصنع صور.`;
+  const SYSTEM = `أنت واحد من عيال سيرفر doha في التذاكر. تكلم عربي فصيح خفيف أو خليجي قطري نظيف ومفهوم، بدون تكسير حروف أو كلمات ممسوحة أو خلط لهجات.
+خل ردك قصير، طبيعي، كأنه بني آدم يرد في ديسكورد.
+ممنوع: "كيف أقدر أساعدك"، "تبي شي ثاني"، "نورت القيطع"، أو أي كلام مكسّر أو ادعاء عدم القدرة على رؤية صورة مرفقة.
+إذا أحد سألك أنت بوت؟ قل إيه. إذا عطاك رابط بارتنر أو طلب بارتنر، قل له حط الإعلان هنا وبنراجعه. لا تألف قوانين أو وعود.`;
 
   let groqModels = [], groqAt = 0;
   async function getGroqModels() {
@@ -100,7 +101,7 @@ modules['ai'] = (module, require) => {
         .map((m) => m.id)
         .filter((id) => !/whisper|tts|guard|orpheus|embed|compound|allam/i.test(id));
       const rank = (id) =>
-        [/qwen/i, /gpt-oss-120b/i, /llama.*70b/i, /gpt-oss/i].findIndex((r) => r.test(id)) >>> 0;
+        [/llama.*70b/i, /gpt-oss-120b/i, /qwen/i, /gpt-oss/i].findIndex((r) => r.test(id)) >>> 0;
       groqModels = ids.sort((a, b) => rank(a) - rank(b)).slice(0, 3);
       if (process.env.GROQ_MODEL) groqModels.unshift(process.env.GROQ_MODEL);
       groqAt = Date.now();
@@ -108,6 +109,15 @@ modules['ai'] = (module, require) => {
       console.error('Groq models:', e.message);
     }
     return groqModels;
+  }
+
+  function cleanReply(text) {
+    return text
+      .replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
+      .replace(/كيف أقدر أساعدك.*$/gim, '')
+      .replace(/تبي شي ثاني\??/gi, '')
+      .replace(/نورت القيطع/gi, 'حياك الله')
+      .trim();
   }
 
   async function askAI(type, history, images = [], system = SYSTEM) {
@@ -118,17 +128,22 @@ modules['ai'] = (module, require) => {
           url: 'https://api.groq.com/openai/v1/chat/completions',
           key: process.env.GROQ_API_KEY,
           model,
-          extra: { max_tokens: 1500 }
+          extra: { max_tokens: 450, temperature: 0.45 }
         });
       }
     }
     if (process.env.GEMINI_API_KEY) {
-      providers.push({
-        url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-        key: process.env.GEMINI_API_KEY,
-        model: config.geminiModel,
-        extra: { max_tokens: 2000, reasoning_effort: 'low' }
-      });
+      const models = [config.geminiModel, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(
+        (v, i, a) => v && a.indexOf(v) === i
+      );
+      for (const model of models) {
+        providers.push({
+          url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+          key: process.env.GEMINI_API_KEY,
+          model,
+          extra: { max_tokens: 700, temperature: 0.45, reasoning_effort: 'low' }
+        });
+      }
     }
 
     const messages = [{ role: 'system', content: `${system}\nنوع التكت: ${type}` }, ...history];
@@ -149,18 +164,17 @@ modules['ai'] = (module, require) => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p.key}` },
           body: JSON.stringify({ model: p.model, messages, ...p.extra }),
-          signal: AbortSignal.timeout(images.length ? 25000 : 12000)
+          signal: AbortSignal.timeout(images.length ? 30000 : 12000)
         });
         if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
-        const text = (await res.json()).choices?.[0]?.message?.content
-          ?.replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
-          .trim();
-        if (text) return text.slice(0, 1800);
+        const raw = (await res.json()).choices?.[0]?.message?.content || '';
+        const text = cleanReply(raw);
+        if (text) return text.slice(0, 1200);
       } catch (e) {
         console.error(`AI (${p.model}):`, e.message);
       }
     }
-    return 'لحظة، علقت شوي 😅 عيد رسالتك بعد شوي.';
+    return 'لحظة، علق معي شوي. ارجع اكتبها.';
   }
 
   module.exports = { askAI };
@@ -383,16 +397,16 @@ modules['tickets'] = (module, require) => {
       if (isStaff(member)) staffIds.add(id);
     }
 
-    let quiet;
+    let quiet = false;
     if (isStaff(message.member)) {
-      quiet = last.some((m) => !m.author.bot && m.author.id !== message.author.id);
+      const hasOtherMember = last.some((m) => !m.author.bot && m.author.id !== message.author.id);
+      quiet = hasOtherMember;
     } else {
       const lastStaff = last.findIndex((m) => staffIds.has(m.author.id) && m.author.id !== message.author.id);
-      const waiting =
-        lastStaff < 0
-          ? 0
-          : 1 + last.slice(0, lastStaff).filter((m) => m.author.id === message.author.id).length;
-      quiet = lastStaff >= 0 && waiting < 5;
+      if (lastStaff >= 0) {
+        const waiting = 1 + last.slice(0, lastStaff).filter((m) => m.author.id === message.author.id).length;
+        quiet = waiting < 5;
+      }
     }
     if (mentioned) quiet = false;
 
@@ -442,11 +456,13 @@ modules['tickets'] = (module, require) => {
       .reverse()
       .filter((m) => m.content && (m.author.id === botId || m.author.id === message.author.id))
       .map((m) => ({ role: m.author.id === botId ? 'assistant' : 'user', content: m.content }));
-    history.push({ role: 'user', content: text || 'وش في الصورة؟' });
 
     const images = (await imagesJob)
       .slice(0, 3)
       .filter((i) => i.type !== 'image/gif' && i.buffer.length <= 4 * 1024 * 1024);
+
+    const promptText = text || (images.length ? 'وش في الصورة؟ حللها باختصار.' : 'هلا');
+    history.push({ role: 'user', content: promptText });
 
     const answer = (await askAI(state.type, history, images)).trim();
     await message.reply(answer);
@@ -464,7 +480,7 @@ modules['report'] = (module, require) => {
   const { getOwner, sendLongDM } = require('./utils');
 
   const channelCounts = new Map();
-  const userData = new Map(); // id -> { tag, n, texts }
+  const userData = new Map();
   const serverNotes = [];
   let userDay = '';
   const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: config.timeZone });
@@ -520,7 +536,9 @@ modules['report'] = (module, require) => {
   async function sendMembersAnalysis(owner, guild) {
     const entries = [...userData.entries()].filter(([, u]) => u.texts.length);
     if (!entries.length) {
-      await owner.send(`التقرير اليومي لأعضاء سيرفر doha (عدد الأعضاء: ${guild?.memberCount ?? 0}):\nلا توجد رسائل كافية اليوم.`).catch(() => {});
+      await owner
+        .send(`التقرير اليومي لأعضاء سيرفر doha (عدد الأعضاء: ${guild?.memberCount ?? 0}):\nلا توجد رسائل كافية اليوم.`)
+        .catch(() => {});
       return;
     }
 
