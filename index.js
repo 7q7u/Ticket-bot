@@ -7,7 +7,8 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  AttachmentBuilder
+  AttachmentBuilder,
+  EmbedBuilder
 } = require('discord.js');
 const express = require('express');
 const fs = require('fs');
@@ -15,10 +16,16 @@ const path = require('path');
 
 const DEFAULT_STAFF_CHANNEL_ID = '1586054550601732290';
 const DEFAULT_STAFF_ROLE_ID = '1586054395408154727';
+const DEFAULT_PARTNER_REVIEW_CHANNEL_ID = '1586054535460421712';
+const DEFAULT_PARTNER_PUBLISH_CHANNEL_ID = '1586054591181496534';
 
 const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD;
 const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
 const staffTickets = new Set();
+const ticketModes = new Map();       // channelId -> 'support' | 'complaint' | 'partner'
+const awaitingCloseMap = new Map();  // channelId -> userId
+const pendingPartnerAds = new Map(); // channelId -> last link/ad text sent before saying "بارتنر"
 
 const configPath = path.join(__dirname, 'config.json');
 const dailyQueuePath = path.join(__dirname, 'daily_queue.json');
@@ -29,6 +36,7 @@ let lastReportDate = '';
 
 const ticketWaitTimers = new Map();
 const ticketNotifiedSet = new Set();
+const pendingPartners = new Map(); // reviewMessageId -> { ticketChannelId, userId, userTag, serverName, adText, timer, resolved }
 
 const DEFAULT_PARTNER_TEXT = `**                              [  𝐃𝐨𝐡𝐚  ](https://discord.gg/doh) **        
 
@@ -86,6 +94,8 @@ function getDefaultConfig() {
     waitAlertMinutes: 2,
     staffChannelId: DEFAULT_STAFF_CHANNEL_ID,
     adminRoleId: DEFAULT_STAFF_ROLE_ID,
+    partnerReviewChannelId: DEFAULT_PARTNER_REVIEW_CHANNEL_ID,
+    partnerPublishChannelId: DEFAULT_PARTNER_PUBLISH_CHANNEL_ID,
     ticketCategoryId: '',
     partnerText: DEFAULT_PARTNER_TEXT,
     complaintTemplate: DEFAULT_COMPLAINT_TEMPLATE,
@@ -121,6 +131,97 @@ function recordUserStyle(user, content) {
   daily[user.id].messages.push(content.trim().slice(0, 120));
   daily[user.id].messages = daily[user.id].messages.slice(-10);
   saveDailyQueue(daily);
+}
+
+// تحديد نوع التكت من اسمه أو من كلام العضو
+function detectTicketMode(channelName, msgLower) {
+  const nameLower = (channelName || '').toLowerCase();
+  if (
+    nameLower.includes('partner') || nameLower.includes('بارتنر') || nameLower.includes('شراك') ||
+    msgLower.includes('بارتنر') || msgLower.includes('شراكه') || msgLower.includes('شراكة') || msgLower.includes('partner')
+  ) {
+    return 'partner';
+  }
+  if (
+    nameLower.includes('report') || nameLower.includes('complaint') || nameLower.includes('شكوى') ||
+    msgLower.includes('شكوى') || msgLower.includes('اشتكي') || msgLower.includes('أشتكي') || msgLower.includes('بشتكي')
+  ) {
+    return 'complaint';
+  }
+  return 'support';
+}
+
+// استخراج اسم السيرفر من رابط ديسكورد أو أي رابط
+async function resolveServerName(text, fallbackUsername) {
+  const inviteMatch = text.match(/(?:https?:\/\/)?(?:www\.)?(?:discord\.gg|discord\.com\/invite|discordapp\.com\/invite)\/([a-zA-Z0-9-]+)/i);
+  if (inviteMatch) {
+    try {
+      const res = await fetch(`https://discord.com/api/v10/invites/${inviteMatch[1]}`, {
+        signal: AbortSignal.timeout(5000)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.guild?.name) return data.guild.name;
+      }
+    } catch {}
+    return `سيرفر ${fallbackUsername}`;
+  }
+  const urlMatch = text.match(/https?:\/\/(?:www\.)?([a-zA-Z0-9.-]+)/i);
+  if (urlMatch && urlMatch[1]) {
+    return urlMatch[1];
+  }
+  return `سيرفر ${fallbackUsername}`;
+}
+
+function hasAnyUrl(text) {
+  return /(?:https?:\/\/|discord\.gg\/|discord\.com\/invite\/)/i.test(text);
+}
+
+// إرسال طلب البارتنر إلى روم المراجعة (1586054535460421712)
+async function submitPartnerForReview(message, adText, config, staffRoleId) {
+  const reviewChannelId = config.partnerReviewChannelId || DEFAULT_PARTNER_REVIEW_CHANNEL_ID;
+  const reviewChannel = await message.guild.channels.fetch(reviewChannelId).catch(() => null);
+  if (!reviewChannel) return false;
+
+  const serverName = await resolveServerName(adText, message.author.username);
+  const embed = new EmbedBuilder()
+    .setTitle(serverName)
+    .setDescription(adText.slice(0, 4000))
+    .setFooter({ text: `تذكرة: #${message.channel.name} | بواسطة: ${message.author.tag}` })
+    .setColor(0x5865F2);
+
+  const reviewMsg = await reviewChannel.send({
+    embeds: [embed],
+    allowedMentions: { parse: [] }
+  }).catch(() => null);
+
+  if (!reviewMsg) return false;
+
+  await reviewMsg.react('✅').catch(() => {});
+  await reviewMsg.react('❌').catch(() => {});
+
+  const waitTimer = setTimeout(async () => {
+    const data = pendingPartners.get(reviewMsg.id);
+    if (!data || data.resolved) return;
+    await reviewChannel.send({
+      content: `<@&${staffRoleId}> ⏳ **تذكير:** طلب بارتنر (**${serverName}**) ينتظر القبول أو الرفض.`,
+      allowedMentions: { roles: [staffRoleId] }
+    }).catch(() => {});
+  }, 2 * 60 * 1000);
+
+  pendingPartners.set(reviewMsg.id, {
+    ticketChannelId: message.channel.id,
+    userId: message.author.id,
+    userTag: message.author.tag,
+    serverName,
+    adText,
+    timer: waitTimer,
+    resolved: false
+  });
+
+  cancelWaitAlert(message.channel.id);
+  ticketNotifiedSet.add(message.channel.id);
+  return true;
 }
 
 // إرسال تنبيهات الصور المحذوفة إلى الخاص (OWNER_ID)
@@ -159,10 +260,7 @@ async function sendLongDM(owner, fullText) {
 
 async function sendDailySummaryReport(forceEmptyNote = false) {
   const ownerId = process.env.OWNER_ID;
-  if (!ownerId) {
-    console.warn('⚠️ OWNER_ID غير موجود في Environment Variables!');
-    return;
-  }
+  if (!ownerId) return;
 
   const daily = loadDailyQueue();
   const userIds = Object.keys(daily).filter(id => id !== ownerId);
@@ -367,7 +465,7 @@ async function attachImages(message, history) {
   return [...rest, { role: 'user', content: [{ type: 'text', text }, ...parts] }];
 }
 
-async function askAI(systemPrompt, historyMessages, maxTokens = 45, temperature = 0.85) {
+async function askAI(systemPrompt, historyMessages, maxTokens = 55, temperature = 0.65) {
   const targets = [];
   const hasImage = historyMessages.some(m => Array.isArray(m.content));
   if (hasImage && !process.env.GEMINI_API_KEY) return 'ما أقدر أشوف الصور الحين.';
@@ -414,9 +512,10 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildMessageReactions
   ],
-  partials: [Partials.Message, Partials.Channel]
+  partials: [Partials.Message, Partials.Channel, Partials.Reaction]
 });
 
 process.on('unhandledRejection', (reason) => console.error('Unhandled Rejection:', reason));
@@ -435,11 +534,89 @@ client.once('clientReady', () => {
   }, 60 * 1000);
 });
 
+// ================= قبول / رفض البارتنر بالرياكشن (✅ ❌) =================
+client.on('messageReactionAdd', async (reaction, user) => {
+  if (user.bot) return;
+  if (reaction.partial) {
+    try { await reaction.fetch(); } catch { return; }
+  }
+  const msg = reaction.message;
+  if (!msg.guild) return;
+
+  const partnerData = pendingPartners.get(msg.id);
+  if (!partnerData || partnerData.resolved) return;
+
+  const emoji = reaction.emoji.name;
+  if (emoji !== '✅' && emoji !== '❌') return;
+
+  const config = loadConfig();
+  const staffRoleId = config.adminRoleId || DEFAULT_STAFF_ROLE_ID;
+  const member = await msg.guild.members.fetch(user.id).catch(() => null);
+  const isOwner = process.env.OWNER_ID && user.id === process.env.OWNER_ID;
+  const isStaff = isOwner || member?.roles?.cache?.has(staffRoleId) || member?.permissions?.has(PermissionFlagsBits.Administrator);
+  if (!isStaff) return;
+
+  partnerData.resolved = true;
+  if (partnerData.timer) clearTimeout(partnerData.timer);
+
+  const ticketChannel = await msg.guild.channels.fetch(partnerData.ticketChannelId).catch(() => null);
+
+  if (emoji === '✅') {
+    const publishChannelId = config.partnerPublishChannelId || DEFAULT_PARTNER_PUBLISH_CHANNEL_ID;
+    const publishChannel = await msg.guild.channels.fetch(publishChannelId).catch(() => null);
+    if (publishChannel) {
+      const embed = new EmbedBuilder()
+        .setTitle(partnerData.serverName)
+        .setDescription(partnerData.adText.slice(0, 4000))
+        .setColor(0x57F287);
+
+      await publishChannel.send({
+        embeds: [embed],
+        allowedMentions: { parse: [] }
+      }).catch(err => console.error('Publish partner error:', err.message));
+    }
+
+    if (ticketChannel) {
+      await ticketChannel.send({
+        content: `تمام، تم القبول بواسطة <@${user.id}> ✅\n\n${config.partnerText || DEFAULT_PARTNER_TEXT}`,
+        allowedMentions: { users: [user.id], parse: ['everyone'] }
+      }).catch(() => {});
+
+      await ticketChannel.send({
+        content: `<@${partnerData.userId}> تبي شي ثاني؟`,
+        allowedMentions: { users: [partnerData.userId] }
+      }).catch(() => {});
+
+      awaitingCloseMap.set(ticketChannel.id, partnerData.userId);
+    }
+
+    await msg.reply({
+      content: `✅ تم القبول بواسطة <@${user.id}>`,
+      allowedMentions: { users: [user.id] }
+    }).catch(() => {});
+  } else if (emoji === '❌') {
+    if (ticketChannel) {
+      await ticketChannel.send({
+        content: `❌ **تم الرفض بواسطة <@${user.id}>**\n<@${partnerData.userId}> تبي شي ثاني؟`,
+        allowedMentions: { users: [user.id, partnerData.userId] }
+      }).catch(() => {});
+      awaitingCloseMap.set(ticketChannel.id, partnerData.userId);
+    }
+
+    await msg.reply({
+      content: `❌ تم الرفض بواسطة <@${user.id}>`,
+      allowedMentions: { users: [user.id] }
+    }).catch(() => {});
+  }
+
+  pendingPartners.delete(msg.id);
+});
+
 // ================= مراقبة الصور المحذوفة فقط =================
 client.on('messageDelete', async (message) => {
   if (!message.guild || message.author?.bot) return;
   const attachments = [...(message.attachments?.values() || [])];
-  if (attachments.length === 0) return; // يتجاهل أي رسالة بدون صور/مرفقات
+  if (attachments.length === 0) return;
 
   const timeStr = new Date().toLocaleString('en-US', { timeZone: 'Asia/Qatar' });
   const channelName = message.channel?.name ? `#${message.channel.name}` : message.channelId;
@@ -468,7 +645,6 @@ client.on('messageCreate', async (message) => {
     message.member.roles?.cache?.has(staffRoleId) ||
     message.member.permissions.has(PermissionFlagsBits.Administrator);
 
-  // أمر التقرير اليومي للكل في السيرفر (للمالك فقط)
   if ((msgLower === '-daily' || msgLower === '-555') && isOwner) {
     await sendDailySummaryReport(true);
     return;
@@ -515,12 +691,37 @@ client.on('messageCreate', async (message) => {
 
   const isTicketChannel =
     message.channel.type === ChannelType.GuildText &&
-    message.channel.name?.startsWith('ticket-');
+    (
+      message.channel.name?.startsWith('ticket-') ||
+      message.channel.name?.toLowerCase().includes('partner') ||
+      message.channel.name?.toLowerCase().includes('support') ||
+      message.channel.name?.includes('بارتنر') ||
+      message.channel.name?.includes('شكوى')
+    );
 
-  // برا التكتات يسجل رسائل الأعضاء بصمت للتقرير اليومي فقط ولا يرد على أي أحد
   if (!isTicketChannel) {
     recordUserStyle(message.author, message.content);
     return;
+  }
+
+  // ===== إغلاق التكت السريع بعد "تبي شي ثاني؟" =====
+  if (awaitingCloseMap.has(message.channel.id)) {
+    const waitingUserId = awaitingCloseMap.get(message.channel.id);
+    const isNoThanks =
+      msgLower === 'لا' || msgLower === 'لا شكرا' || msgLower === 'لا مشكور' ||
+      msgLower.includes('لا يعطيك العافيه') || msgLower.includes('لا مشكور') ||
+      msgLower.includes('ما تقصر') || msgLower.includes('ماتقصر') ||
+      msgLower === 'مشكور' || msgLower === 'شكرا' || msgLower === 'يعطيك العافيه' ||
+      msgLower === 'يعطيك العافية' || msgLower === 'بس مشكور' || msgLower === 'لا بس';
+
+    if (isNoThanks && (message.author.id === waitingUserId || !isAdmin)) {
+      awaitingCloseMap.delete(message.channel.id);
+      cancelWaitAlert(message.channel.id);
+      await message.reply({ content: 'الله يحفظك 🤍', allowedMentions: { parse: [], repliedUser: false } });
+      await sendTicketTranscript(message.channel, message.author);
+      setTimeout(() => message.channel.delete().catch(() => {}), 3000);
+      return;
+    }
   }
 
   if (isAdmin) {
@@ -562,6 +763,35 @@ client.on('messageCreate', async (message) => {
     }
   }
 
+  // ===== تحديث عقلية التكت (support / complaint / partner) =====
+  const detectedMode = detectTicketMode(message.channel.name, msgLower);
+  if (detectedMode === 'partner' || !ticketModes.has(message.channel.id)) {
+    ticketModes.set(message.channel.id, detectedMode);
+  }
+  const currentMode = ticketModes.get(message.channel.id) || 'support';
+
+  // حفظ آخر رابط أرسله العضو (لو أرسل الرابط أولاً ثم كتب "بارتنر" بعده)
+  if (hasAnyUrl(contentTrim)) {
+    pendingPartnerAds.set(message.channel.id, contentTrim);
+  }
+
+  // ===== سحب رسالة البارتنر وإرسالها لروم المراجعة =====
+  const isDiscordInvite = /(?:discord\.gg|discord\.com\/invite|discordapp\.com\/invite)\/[a-zA-Z0-9-]+/i.test(contentTrim);
+  const isPartnerWithUrl = currentMode === 'partner' && hasAnyUrl(contentTrim);
+  const saidPartnerAfterUrl =
+    (msgLower.includes('بارتنر') || msgLower.includes('شراكه') || msgLower.includes('شراكة') || msgLower.includes('partner')) &&
+    pendingPartnerAds.has(message.channel.id);
+
+  if (isDiscordInvite || isPartnerWithUrl || saidPartnerAfterUrl) {
+    const adText = (isDiscordInvite || isPartnerWithUrl) ? contentTrim : pendingPartnerAds.get(message.channel.id);
+    pendingPartnerAds.delete(message.channel.id);
+    const ok = await submitPartnerForReview(message, adText, config, staffRoleId);
+    if (ok) {
+      await message.reply({ content: 'أبشر، وصلت رسالتك وأرسلتها للإدارة للمراجعة.', allowedMentions: { parse: [], repliedUser: false } });
+      return;
+    }
+  }
+
   if (!staffTickets.has(message.channel.id) && !isAdmin) {
     scheduleWaitAlert(message.guild, message.channel, message.author);
   }
@@ -585,6 +815,7 @@ client.on('messageCreate', async (message) => {
   }
 
   if (msgLower === 'شكوى' || msgLower.includes('ابي اشتكي') || msgLower.includes('أبي أشتكي') || msgLower.includes('بشتكي') || msgLower.includes('شكوى على')) {
+    ticketModes.set(message.channel.id, 'complaint');
     await message.reply({ content: `أبشر، عبّ هذا النموذج:\n\n${config.complaintTemplate || DEFAULT_COMPLAINT_TEMPLATE}`, allowedMentions: { parse: [], repliedUser: false } });
     await notifyStaff(message.guild, message.channel, message.author, 'شكوى جديدة في التذكرة');
     return;
@@ -617,21 +848,28 @@ client.on('messageCreate', async (message) => {
         content: m.content?.trim() || '[صورة]'
       }));
 
-    // برومبت صافي 100% — يتجاهل أي برومبت قديم محفوظ في config.json
-    const cleanHumanPrompt = `تكلم بلهجة قطرية عادية ومختصرة جداً (كلمتين إلى 6 كلمات بالكثير). لا تكتب جرايد ولا فصحى.
+    // برومبت محترم وعاقل بدون أي استهبال، يتغيّر حسب نوع التكت
+    let modePrompt = '';
+    if (currentMode === 'partner') {
+      modePrompt = `انت مسؤول البارتنر (الشراكات) في سيرفر doha في ديسكورد.
+رد بلهجة قطرية محترمة ومختصرة جداً (كلمتين إلى 8 كلمات). ممنوع الاستهبال أو المزح أو الفصحى.
+- إذا سلّم -> عليكم السلام، بخير الحمدلله، شلونك؟
+- إذا قال بارتنر أو شراكة -> حياك الله، كم عدد أعضاء سيرفرك؟
+- إذا قال عدد الأعضاء -> طيب ارسل إعلان السيرفر مع الرابط خلني أشوفه.
+خذ واعطِ معاه بهدوء لين يرسل الرابط.`;
+    } else if (currentMode === 'complaint') {
+      modePrompt = `انت مسؤول الشكاوى في سيرفر doha في ديسكورد.
+رد بلهجة قطرية محترمة ومختصرة جداً (كلمتين إلى 8 كلمات). ممنوع الاستهبال أو المزح أو الفصحى.
+اسأله عن اسم أو منشن الشخص، وسبب الشكوى، وهل عنده دليل.`;
+    } else {
+      modePrompt = `انت موظف الدعم الفني (سبورت) في سيرفر doha في ديسكورد.
+رد بلهجة قطرية محترمة ومختصرة جداً (كلمتين إلى 8 كلمات). ممنوع الاستهبال أو الكلام العشوائي أو الفصحى.
+- إذا سلّم -> عليكم السلام، حياك الله، شلون أقدر أساعدك؟
+- إذا أرسل رابط -> إذا قصدك بارتنر اكتب "بارتنر"، أو وضح طلبك لو سمحت.
+- أي استفسار عادي -> اسمعه وساعده باختصار ووضوح.`;
+    }
 
-أمثلة على ردودك:
-- شحالك؟ -> بخير الله يسلمك، انت شلونك؟
-- شخبار -> تمام الحمدلله، انت شعلومك؟
-- زعلان -> شفيك عسى ما شر؟
-- بسألك -> اسأل آمرني
-- الو -> هلا، آمر؟
-- تتمنيك؟ -> لا شدعوة هههه
-- اي ضغط -> ما فيه ضغط، سالفة عادية
-
-رد نفس هالأسلوب بالضبط وبأقل كلمات ممكنة.`;
-
-    const replyText = await askAI(cleanHumanPrompt, await attachImages(message, historyMessages), 45, 0.85);
+    const replyText = await askAI(modePrompt, await attachImages(message, historyMessages), 55, 0.65);
     if (!replyText) return;
 
     await message.reply({
@@ -798,6 +1036,10 @@ app.get('/', requireOwnerAuth, (req, res) => {
             <div class="col"><label>آيدي روم الإدارة:</label><input type="text" name="staffChannelId" value="${esc(config.staffChannelId || DEFAULT_STAFF_CHANNEL_ID)}"></div>
             <div class="col"><label>آيدي رتبة الستاف:</label><input type="text" name="adminRoleId" value="${esc(config.adminRoleId || DEFAULT_STAFF_ROLE_ID)}"></div>
           </div>
+          <div class="row">
+            <div class="col"><label>آيدي روم مراجعة البارتنر:</label><input type="text" name="partnerReviewChannelId" value="${esc(config.partnerReviewChannelId || DEFAULT_PARTNER_REVIEW_CHANNEL_ID)}"></div>
+            <div class="col"><label>آيدي روم نشر البارتنر:</label><input type="text" name="partnerPublishChannelId" value="${esc(config.partnerPublishChannelId || DEFAULT_PARTNER_PUBLISH_CHANNEL_ID)}"></div>
+          </div>
           <label>آيدي الكاتيجوري للتذاكر:</label>
           <input type="text" name="ticketCategoryId" value="${esc(config.ticketCategoryId || '')}">
         </div>
@@ -831,6 +1073,8 @@ app.post('/save', requireOwnerAuth, (req, res) => {
     waitAlertMinutes: Math.max(1, parseInt(req.body.waitAlertMinutes, 10) || 2),
     staffChannelId: (req.body.staffChannelId || DEFAULT_STAFF_CHANNEL_ID).trim(),
     adminRoleId: (req.body.adminRoleId || DEFAULT_STAFF_ROLE_ID).trim(),
+    partnerReviewChannelId: (req.body.partnerReviewChannelId || DEFAULT_PARTNER_REVIEW_CHANNEL_ID).trim(),
+    partnerPublishChannelId: (req.body.partnerPublishChannelId || DEFAULT_PARTNER_PUBLISH_CHANNEL_ID).trim(),
     ticketCategoryId: (req.body.ticketCategoryId || '').trim(),
     partnerText: (req.body.partnerText || '').trim() || DEFAULT_PARTNER_TEXT,
     complaintTemplate: (req.body.complaintTemplate || '').trim() || DEFAULT_COMPLAINT_TEMPLATE,
