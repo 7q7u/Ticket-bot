@@ -214,7 +214,7 @@ async function getAvailableModels(apiKey) {
 }
 
 // دالة استدعاء Groq API مع التبديل التلقائي لو خلص حد موديل (429)
-async function askAI(systemPrompt, historyMessages, maxTokens = 450, temperature = 0.72) {
+async function askAI(systemPrompt, historyMessages, maxTokens = 450, temperature = 0.78) {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) throw new Error('GROQ_API_KEY غير موجود في Environment Variables!');
 
@@ -401,7 +401,6 @@ client.on('messageCreate', async (message) => {
 
   // 3) أوامر الإدارة المختصرة (تبدأ بـ -)
   if (isAdmin) {
-    // -pr بارتنر
     if (msgLower === '-pr') {
       const partnerMsg = config.partnerText || DEFAULT_PARTNER_TEXT;
       await message.channel.send({
@@ -411,7 +410,6 @@ client.on('messageCreate', async (message) => {
       return;
     }
 
-    // -ow شكوى
     if (msgLower === '-ow') {
       await message.channel.send({
         content: COMPLAINT_TEMPLATE,
@@ -420,7 +418,6 @@ client.on('messageCreate', async (message) => {
       return;
     }
 
-    // -st تقديم اداره
     if (msgLower === '-st') {
       await message.channel.send({
         content: STAFF_APP_TEMPLATE,
@@ -429,7 +426,6 @@ client.on('messageCreate', async (message) => {
       return;
     }
 
-    // -ad <ID> إضافة شخص للتكت مع رياكشن ✅
     if (msgLower.startsWith('-ad ')) {
       const rawId = contentTrim.slice(4).trim().replace(/[<@!>]/g, '');
       if (/^\d{17,20}$/.test(rawId)) {
@@ -449,7 +445,7 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  const isTicketChannel = message.channel.name && message.channel.name.startsWith('ticket-');
+  const isTicketChannel = message.channel.name && (message.channel.name.startsWith('ticket-') || message.channel.name.startsWith('closed-'));
 
   // 4) أوامر قفل وحذف التكت (للإدارة داخل التكت)
   if (isTicketChannel && isAdmin) {
@@ -486,16 +482,37 @@ client.on('messageCreate', async (message) => {
     return;
   }
 
-  // 6) داخل رومات التذاكر: ردود تلقائية جاهزة
-  if (config.autoReplies && config.autoReplies[msgLower]) {
+  // 6) داخل التكت: رد فوري ذكي لو كتب أحد يبي شكوى أو تقديم على الإدارة
+  if (
+    msgLower === 'شكوى' ||
+    msgLower.includes('ابي اشتكي') ||
+    msgLower.includes('أبي أشتكي') ||
+    msgLower.includes('بشتكي') ||
+    msgLower.includes('شكوى على')
+  ) {
     await message.reply({
-      content: config.autoReplies[msgLower],
+      content: `أبشر، عبّ لي هذا النموذج وبنضبطك:\n\n${COMPLAINT_TEMPLATE}`,
       allowedMentions: { parse: [], repliedUser: false }
     });
     return;
   }
 
-  // يتعلم من ردود الإدارة بصمت إذا كان فيه شخصين في التكت (بدون ما يسكت لو الإداري لحاله)
+  if (
+    msgLower.includes('تقديم اداره') ||
+    msgLower.includes('تقديم إدارة') ||
+    msgLower.includes('ابي اقدم') ||
+    msgLower.includes('أبي أقدم') ||
+    msgLower.includes('اصير اداري') ||
+    msgLower.includes('أصير إداري')
+  ) {
+    await message.reply({
+      content: `حياك الله! عبّ هذا النموذج والإدارة بتراجع طلبك وتقرر القبول:\n\n${STAFF_APP_TEMPLATE}`,
+      allowedMentions: { parse: [], repliedUser: false }
+    });
+    return;
+  }
+
+  // يتعلم من ردود الإدارة بصمت إذا كان فيه شخصين في التكت
   if (isAdmin) {
     try {
       const recent = await message.channel.messages.fetch({ limit: 5 });
@@ -513,7 +530,7 @@ client.on('messageCreate', async (message) => {
     }
   }
 
-  // 7) ذكاء اصطناعي بشري طبيعي 100% — يرد على أي أحد من أول رسالة ويسكت فوراً لو دخل شخص ثاني
+  // 7) ذكاء اصطناعي بشري طبيعي 100% — يسولف ويجاوب على كل شي (بحدود) ويسكت لو دخل شخص ثاني
   try {
     const fetchedMessages = await message.channel.messages.fetch({ limit: 8 });
     const humanMessages = Array.from(fetchedMessages.values()).filter(m => !m.author.bot);
@@ -535,7 +552,7 @@ client.on('messageCreate', async (message) => {
 
     const memory = loadMemory();
     const learnedText = memory.length > 0
-      ? `\n\nأمثلة من ردود إدارة سيرفر doha في تكتات سابقة (قلّد أسلوبهم وطريقتهم في الحل والتعامل):\n` +
+      ? `\n\nأمثلة من ردود إدارة سيرفر doha في تكتات سابقة (قلّد أسلوبهم العفوي والطبيعي):\n` +
         memory.slice(-10).map(item => `العضو: ${item.q}\nرد الإدارة: ${item.a}`).join('\n---\n')
       : '';
 
@@ -545,21 +562,21 @@ client.on('messageCreate', async (message) => {
       ? `\n\nملاحظات صامتة من رسائل هذا العضو السابقة (افهم أسلوبه بدون ما تقول إنك تراقبه):\n- ${userSamples.slice(-6).join('\n- ')}`
       : '';
 
-    const basePrompt = config.aiSystemPrompt || `انت واحد من طاقم سيرفر الدوحة (doha) — إنسان حقيقي وخبير في كل شي، مو بوت ولا ذكاء اصطناعي!
-أسلوبك وقواعدك:
-1. تكلم بلهجة قطرية/خليجية طبيعية وعفوية تماماً كأنك تسولف مع خويك في الديسكورد. ممنوع الكلام الرسمي أو المقدمات الطويلة مثل "أهلاً بك، كيف يمكنني مساعدتك اليوم؟".
-2. خذ واعط مع العضو طبيعي بحدود المعقول والأدب، وافهمه وحل مشكلته من أول رسالة.
-3. لو أحد سألك عن سيرفر الدوحة أو قارنه بغيره، عزّز له بقوة وثقة ("أكيد بدون نقاش! الدوحة غير").
-4. لو العضو قال يبي **يقدم على الإدارة**: رحّب فيه وأرسل له نموذج التقديم بالضبط:
-${STAFF_APP_TEMPLATE}
-ومهم جداً: **لا توافق على قبول أي أحد في الإدارة أبداً!** دايماً قوله إنك استلمت طلبه وإن الإدارة هي اللي تراجع وتقرر القبول.
-5. لو عنده شكوى، اسمع منه السالفة كاملة (منو، وش صار، وإذا عنده دليل) أو عطه نموذج الشكوى عشان يكون كل شي جاهز للإدارة.
-6. لو قالك "صبر" أو "دقيقة" رد بكلمة وحدة مثل "أبشر" أو "تمام".
-7. ممنوع أي منشن، وممنوع تعترف إنك بوت أو تكرر جمل جاهزة.`;
+    // برومبت إجباري ثابت يضمن إنه بشري ويسولف ويجاوب على كل شي بدون تقييد
+    const humanSystemPrompt = `انت واحد من طاقم سيرفر الدوحة (doha) — إنسان حقيقي، فله، ذكي، وخبير في كل شي! مو بوت ولا روبوت!
+قواعدك اللي تمشي عليها حرفياً:
+1. لهجتك: قطرية/خليجية عامية طبيعية 100% كأنك تسولف مع خويك في الديسكورد.
+2. ممنوع تقول "كيف أقدر أساعدك اليوم؟" أو "أنا هنا للمساعدة التقنية" أو "أنا مو للسوالف"!
+3. إذا العضو يبي **يسولف** أو يمزح: سولف معاه عادي وخذ واعط بحدود المعقول والأدب وخلك خفيف دم.
+4. إذا سألك **أي سؤال أو استفسار** في أي موضوع في الحياة أو عن السيرفر: جاوبه بذكاء وبأسلوبك الطبيعي.
+5. إذا أحد سألك عن سيرفر الدوحة (doha) أو قارنه بغيره: عزّز له بقوة وثقة ("أكيد بدون نقاش! الدوحة غير").
+6. إذا يبي **يشتكي**: اسمع منه السالفة وخذ تفاصيل الشكوى (منشن الشخص، السبب، وهل فيه دليل).
+7. إذا يبي **يقدم على الإدارة**: عطه النموذج، **وممنوع توافق على قبول أي أحد من راسك** — قوله الإدارة تراجع وتقرر القبول.
+8. ردودك قصيرة، عفوية، وطبيعية. ممنوع أي منشن، وممنوع تعترف إنك بوت.`;
 
-    const fullSystemPrompt = `${basePrompt}${learnedText}${userStyleText}`;
+    const fullSystemPrompt = `${humanSystemPrompt}${learnedText}${userStyleText}`;
 
-    const replyText = await askAI(fullSystemPrompt, historyMessages, 450, 0.72);
+    const replyText = await askAI(fullSystemPrompt, historyMessages, 450, 0.78);
     const cleanReply = (replyText || '').replace(/\[NEED_ADMIN\]/g, '').trim();
 
     if (!cleanReply) {
@@ -628,7 +645,6 @@ client.on('interactionCreate', async (interaction) => {
     }
   }
 
-  // قفل التذكرة عن العضو فقط (بدون حذف)
   if (interaction.customId === 'close_ticket') {
     const overwrites = interaction.channel.permissionOverwrites.cache;
     for (const [id] of overwrites) {
@@ -648,7 +664,6 @@ client.on('interactionCreate', async (interaction) => {
     });
   }
 
-  // إعادة فتح التذكرة
   if (interaction.customId === 'reopen_ticket') {
     const overwrites = interaction.channel.permissionOverwrites.cache;
     for (const [id] of overwrites) {
@@ -659,7 +674,6 @@ client.on('interactionCreate', async (interaction) => {
     await interaction.reply(`🔓 تمت إعادة فتح التذكرة بواسطة ${interaction.user.tag}.`);
   }
 
-  // حذف التذكرة نهائياً مع حفظ وإرسال السجل في ticket-log
   if (interaction.customId === 'delete_ticket') {
     await interaction.reply('📄 جاري حفظ سجل التذكرة بالكامل وإرساله لـ `ticket-log`، وبعدها بيتم الحذف...');
     await sendTicketTranscript(interaction.channel, interaction.user);
@@ -707,8 +721,6 @@ app.get('/', (req, res) => {
         <input type="text" name="ticketCategoryId" value="${config.ticketCategoryId || ''}" placeholder="اختياري">
         <label>رسالة البارتنر (-pr):</label>
         <textarea name="partnerText" rows="6">${config.partnerText || DEFAULT_PARTNER_TEXT}</textarea>
-        <label>تعليمات الذكاء الاصطناعي (خلها فاضية لاستخدام التعليمات البشرية الطبيعية المدمجة):</label>
-        <textarea name="aiSystemPrompt" rows="5">${config.aiSystemPrompt || ''}</textarea>
         <label>الردود التلقائية (كل سطر: الكلمة = الرد):</label>
         <textarea name="autoReplies" rows="6">${autoRepliesText}</textarea>
         <span class="note">مثال: السلام = وعليكم السلام حياك الله</span>
@@ -733,7 +745,7 @@ app.post('/save', (req, res) => {
     adminRoleId: (req.body.adminRoleId || '').trim(),
     ticketCategoryId: (req.body.ticketCategoryId || '').trim(),
     partnerText: (req.body.partnerText || '').trim() || DEFAULT_PARTNER_TEXT,
-    aiSystemPrompt: (req.body.aiSystemPrompt || '').trim(),
+    aiSystemPrompt: '',
     autoReplies: newAutoReplies
   });
   res.send('<script>alert("تم حفظ التعديلات بنجاح!"); window.location="/";</script>');
