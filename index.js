@@ -20,9 +20,11 @@ const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 const staffTickets = new Set();
 
 const configPath = path.join(__dirname, 'config.json');
+const dailyQueuePath = path.join(__dirname, 'daily_queue.json');
 
 let availableModelsCache = [];
 let exhaustedModels = new Set();
+let lastReportDate = '';
 
 const ticketWaitTimers = new Map();
 const ticketNotifiedSet = new Set();
@@ -99,6 +101,96 @@ function loadConfig() {
 }
 function saveConfig(newConfig) {
   saveJSON(configPath, newConfig);
+}
+
+function loadDailyQueue() {
+  return loadJSON(dailyQueuePath, {});
+}
+function saveDailyQueue(data) {
+  saveJSON(dailyQueuePath, data);
+}
+
+function recordUserStyle(user, content) {
+  if (!content || content.trim().length < 1) return;
+  const daily = loadDailyQueue();
+  if (!daily[user.id]) {
+    daily[user.id] = { tag: user.tag, messages: [] };
+  }
+  daily[user.id].tag = user.tag;
+  daily[user.id].messages.push(content.trim().slice(0, 120));
+  daily[user.id].messages = daily[user.id].messages.slice(-10);
+  saveDailyQueue(daily);
+}
+
+async function sendLongDM(owner, fullText) {
+  const chunks = [];
+  let current = '';
+  for (const line of fullText.split('\n')) {
+    if ((current + '\n' + line).length > 1800) {
+      chunks.push(current);
+      current = line;
+    } else {
+      current = current ? `${current}\n${line}` : line;
+    }
+  }
+  if (current) chunks.push(current);
+  for (const chunk of chunks) {
+    await owner.send({ content: chunk, allowedMentions: { parse: [] } });
+  }
+}
+
+async function sendDailySummaryReport(forceEmptyNote = false) {
+  const ownerId = process.env.OWNER_ID;
+  if (!ownerId) {
+    console.warn('⚠️ OWNER_ID غير موجود في Environment Variables!');
+    return;
+  }
+
+  const daily = loadDailyQueue();
+  const userIds = Object.keys(daily).filter(id => id !== ownerId);
+
+  try {
+    const owner = await client.users.fetch(ownerId);
+    if (!owner) return;
+
+    if (userIds.length === 0) {
+      if (forceEmptyNote) {
+        await owner.send('ما فيه أعضاء تفاعلوا اليوم للحين عشان أسوي لك تقرير.');
+      }
+      return;
+    }
+
+    await owner.send(`📊 **التقرير اليومي لأعضاء سيرفر doha** (العدد الكلي: **${userIds.length}** عضو):`);
+
+    const summaryPrompt = `اكتب تحليل مختصر باللهجة القطرية لكل عضو في القائمة (لا تنسَ ولا عضو ولا تقص أي رقم من الآيدي):
+لكل عضو اكتب بهالشكل:
+👤 **اليوزر:** (الاسم) | **الآيدي:** (الآيدي كامل)
+- **جوه وأسلوبه:** (شلون أسلوبه في السيرفر)
+- **كيف تتعامل معاه:** (نصيحة مختصرة للتعامل معاه)
+بدون مقدمات أو خواتيم.`;
+
+    const batchSize = 5;
+    for (let i = 0; i < userIds.length; i += batchSize) {
+      const batchIds = userIds.slice(i, i + batchSize);
+      const batch = batchIds.map(uid => {
+        const info = daily[uid];
+        return `- اليوزر: ${info.tag}\n  الآيدي الكامل: ${uid}\n  رسائله: ${(info.messages || []).join(' | ')}`;
+      }).join('\n\n');
+
+      const analysis = await askAI(summaryPrompt, [{ role: 'user', content: batch }], 1500, 0.65);
+      const batchNum = Math.floor(i / batchSize) + 1;
+      const totalBatches = Math.ceil(userIds.length / batchSize);
+      if (analysis) {
+        await sendLongDM(owner, `**دفعة ${batchNum} من ${totalBatches}:**\n` + analysis);
+      }
+      await new Promise(r => setTimeout(r, 1500));
+    }
+
+    await owner.send(`✅ **انتهى التقرير!** تم إرسال جميع الـ **${userIds.length}** عضو.`);
+    saveDailyQueue({});
+  } catch (err) {
+    console.error('Daily report error:', err.message || err);
+  }
 }
 
 async function notifyStaff(guild, ticketChannel, user, reasonText, isWaitAlert = false) {
@@ -280,7 +372,7 @@ async function askAI(systemPrompt, historyMessages, maxTokens = 45, temperature 
           model,
           messages: [{ role: 'system', content: systemPrompt }, ...historyMessages],
           temperature,
-          ...(url.includes('google') ? { max_tokens: 200, reasoning_effort: 'low' } : { max_tokens: maxTokens })
+          ...(url.includes('google') ? { max_tokens: Math.max(200, maxTokens), reasoning_effort: 'low' } : { max_tokens: maxTokens })
         }),
         signal: AbortSignal.timeout(20000)
       });
@@ -313,6 +405,15 @@ process.on('uncaughtException', (err) => console.error('Uncaught Exception:', er
 
 client.once('clientReady', () => {
   console.log(`✅ بوت سيرفر doha شغال باسم: ${client.user.tag}`);
+
+  setInterval(() => {
+    const nowQatar = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Qatar' }));
+    const dateKey = `${nowQatar.getFullYear()}-${nowQatar.getMonth() + 1}-${nowQatar.getDate()}`;
+    if (nowQatar.getHours() === 23 && nowQatar.getMinutes() === 55 && lastReportDate !== dateKey) {
+      lastReportDate = dateKey;
+      sendDailySummaryReport(false);
+    }
+  }, 60 * 1000);
 });
 
 client.on('messageCreate', async (message) => {
@@ -326,6 +427,12 @@ client.on('messageCreate', async (message) => {
     isOwner ||
     message.member.roles?.cache?.has(staffRoleId) ||
     message.member.permissions.has(PermissionFlagsBits.Administrator);
+
+  // أمر التقرير اليومي للكل في السيرفر (للمالك فقط)
+  if ((msgLower === '-daily' || msgLower === '-555') && isOwner) {
+    await sendDailySummaryReport(true);
+    return;
+  }
 
   if (msgLower === '!setup-tickets' && isAdmin) {
     const row = new ActionRowBuilder().addComponents(
@@ -370,8 +477,11 @@ client.on('messageCreate', async (message) => {
     message.channel.type === ChannelType.GuildText &&
     message.channel.name?.startsWith('ticket-');
 
-  // برا التكتات يسكت تماماً
-  if (!isTicketChannel) return;
+  // برا التكتات يسجل رسائل الأعضاء بصمت للتقرير اليومي فقط ولا يرد على أي أحد
+  if (!isTicketChannel) {
+    recordUserStyle(message.author, message.content);
+    return;
+  }
 
   if (isAdmin) {
     if (msgLower === '-close') {
@@ -454,6 +564,7 @@ client.on('messageCreate', async (message) => {
   if (!config.aiEnabled || staffTickets.has(message.channel.id)) return;
 
   try {
+    recordUserStyle(message.author, message.content);
     const fetchedMessages = await message.channel.messages.fetch({ limit: 15 });
     await message.channel.sendTyping();
 
