@@ -243,6 +243,7 @@ const { isStaff, logRoom } = require('./utils');
 
 const tickets = new Map(); // channelId -> حالة التكت
 const CLOSE = /^(لا|مشكور|مشكورين|شكرا|شكراً|خلاص|لا شكرا|لا مشكور|يعطيك العافية|ما قصرت)[\s.!]*$/;
+const CALL = /ستاف|staff|استدعاء|[اأ]بي [اأ]داري|[اأ]بي ال[اإ]دار|نادي ال[اإ]دار|منشن ال[اإ]دار/i;
 const INVITE = /(discord\.gg|discord(app)?\.com\/invite)\/\S+/i;
 const END = 'تبي شي ثاني؟';
 
@@ -283,6 +284,17 @@ async function onTicketMessage(message, imagesJob) {
 
   if (state.asked === message.author.id && CLOSE.test(text)) return close(message);
 
+  if (!isStaff(message.member) && CALL.test(text)) {
+    if (Date.now() - (state.called || 0) < 5 * 60 * 1000) return message.reply('استدعيت الإدارة قبل شوي، انتظرهم.');
+    const room = await message.client.channels.fetch(config.adminRoomId);
+    await room.send({
+      content: `<@&${config.staffRoleId}> استدعاء للتذكرة ${message.channel} من <@${message.author.id}>`,
+      allowedMentions: { roles: [config.staffRoleId] }
+    });
+    state.called = Date.now();
+    return message.reply('أبشر، استدعيت الإدارة.');
+  }
+
   if (/بارتنر|بارتنرشيب|partner/i.test(text)) state.type = 'بارتنر';
   else if (/شكوى|اشتكي|أشتكي|بشتكي/.test(text)) state.type = 'شكوى';
 
@@ -318,6 +330,18 @@ const { EmbedBuilder } = require('discord.js');
 const config = require('./config');
 const { stats } = require('./stats');
 
+const channelCounts = new Map();
+const count = (id) => channelCounts.set(id, (channelCounts.get(id) || 0) + 1);
+const serverStats = (guild) => {
+  const top = [...channelCounts].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([id, n]) => `<#${id}>: ${n}`).join('\n');
+  const total = [...channelCounts.values()].reduce((a, b) => a + b, 0);
+  return new EmbedBuilder().setTitle('📈 إحصائيات السيرفر').addFields(
+    { name: 'عدد الأعضاء', value: String(guild.memberCount) },
+    { name: 'الرسائل (من آخر تشغيل)', value: String(total) },
+    { name: 'أنشط الرومات', value: top || 'لا يوجد' }
+  );
+};
+
 const report = () => new EmbedBuilder().setTitle('📊 تقرير doha').addFields([
   ['التذاكر المعالجة', stats.ticketsHandled],
   ['البارتنر المقدم', stats.partnersSubmitted],
@@ -333,10 +357,10 @@ function schedule(client) {
     if (!time.startsWith('23:55') || last === date) return;
     last = date;
     const room = await client.channels.fetch(config.adminRoomId).catch(() => null);
-    await room?.send({ embeds: [report()] }).catch((e) => console.error('Report:', e.message));
+    await room?.send({ embeds: [report(), ...(room ? [serverStats(room.guild)] : [])] }).catch((e) => console.error('Report:', e.message));
   }, 20000);
 }
-module.exports = { report, schedule };
+module.exports = { report, schedule, count, serverStats };
 };
 
 // ===== web =====
@@ -366,7 +390,7 @@ const config = require('./config');
 const images = require('./images');
 const partner = require('./partner');
 const { onTicketMessage } = require('./tickets');
-const { report, schedule } = require('./report');
+const { report, schedule, count, serverStats } = require('./report');
 const { isStaff } = require('./utils');
 
 const client = new Client({
@@ -380,10 +404,20 @@ const safe = (fn) => (...args) => Promise.resolve(fn(...args)).catch((e) => cons
 // حدث رسائل واحد فقط، وكل رسالة تروح لمسار واحد (بدون تعارض)
 client.on('messageCreate', safe(async (message) => {
   if (!message.guild || message.author.bot || !message.member) return;
+  count(message.channel.id);
   const job = images.cacheImages(message);
 
+  // -555: لصاحب السيرفر فقط، يرسل كل الأرقام في الخاص
+  if (message.content.trim() === '-555') {
+    if (message.author.id !== (process.env.OWNER_ID || message.guild.ownerId)) return;
+    await message.delete().catch(() => {});
+    await message.author.send({ embeds: [report(), serverStats(message.guild)] })
+      .catch(() => console.error('-555: الخاص مقفل'));
+    return;
+  }
+
   if (message.channel.id === config.adminRoomId && message.content.trim() === '!report') {
-    if (isStaff(message.member)) await message.channel.send({ embeds: [report()] });
+    if (isStaff(message.member)) await message.channel.send({ embeds: [report(), serverStats(message.guild)] });
     return;
   }
   if (message.channel.name?.startsWith('ticket-')) await onTicketMessage(message, job);
