@@ -105,7 +105,7 @@ modules['ai'] = (module, require) => {
 ممنوع: "كيف أقدر أساعدك"، "تبي شي ثاني"، "نورت القيطع"، أو أي كلام مكسّر أو ادعاء عدم القدرة على رؤية صورة مرفقة.
 إذا أحد سألك أنت بوت؟ قل إيه. إذا عطاك رابط بارتنر أو طلب بارتنر، قل له حط الإعلان هنا وبنراجعه. لا تألف قوانين أو وعود.`;
 
-  const cooldowns = new Map(); // providerKey -> timestamp
+  const cooldowns = new Map();
   let groqModels = [], groqAt = 0;
 
   const parseKeys = (multiEnv, singleEnv) =>
@@ -195,10 +195,16 @@ modules['ai'] = (module, require) => {
     const openRouterKeys = parseKeys('OPENROUTER_API_KEYS', 'OPENROUTER_API_KEY');
     const customKeys = parseKeys('OPENAI_COMPAT_KEYS', 'OPENAI_COMPAT_KEY');
 
-    // 1) Gemini (يدعم الصور والنصوص)
-    const geminiModels = [config.geminiModel, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(
-      (v, i, a) => v && a.indexOf(v) === i
-    );
+    // 1) Gemini (الموديلات المذكورة في اللوجات + أي موديل مخصص في config)
+    const geminiModels = [
+      process.env.GEMINI_MODEL,
+      config.geminiModel,
+      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash'
+    ]
+      .map((m) => (m || '').replace(/^models\//, '').trim())
+      .filter((v, i, a) => v && !/gemini-2\.(0|5)-flash/i.test(v) && a.indexOf(v) === i);
+
     for (const key of geminiKeys) {
       for (const model of geminiModels) {
         const out = await callOpenAICompat({
@@ -234,7 +240,7 @@ modules['ai'] = (module, require) => {
       }
     }
 
-    // 3) OpenRouter (تقدر تحط فيه موديلات مجانية/مدفوعة)
+    // 3) OpenRouter
     const orModels = (process.env.OPENROUTER_MODELS || process.env.OPENROUTER_MODEL || 'openrouter/free')
       .split(',')
       .map((s) => s.trim())
@@ -254,7 +260,7 @@ modules['ai'] = (module, require) => {
       }
     }
 
-    // 4) أي مزود إضافي متوافق مع OpenAI
+    // 4) مزود إضافي متوافق مع OpenAI
     if (process.env.OPENAI_COMPAT_URL && customKeys.length) {
       const model = process.env.OPENAI_COMPAT_MODEL || 'gpt-4o-mini';
       for (const key of customKeys) {
