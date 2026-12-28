@@ -19,7 +19,6 @@ const CONFIG = {
   partnerReviewRoomId: '1586054535460421712',
   partnerPublishRoomId: '1586054591181496534',
   ticketLogRoomName: 'ticket-log',
-  dashboardPassword: process.env.DASHBOARD_PASSWORD || '',
   aiApiKey: process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || ''
 };
 
@@ -47,23 +46,9 @@ const stats = {
   deletedImagesLogged: 0
 };
 
-function authDashboard(req, res, next) {
-  if (!CONFIG.dashboardPassword) return next();
-  const auth = req.headers.authorization || '';
-  if (!auth.startsWith('Basic ')) {
-    res.set('WWW-Authenticate', 'Basic realm="doha dashboard"');
-    return res.status(401).send('401 Unauthorized');
-  }
-  const decoded = Buffer.from(auth.slice(6), 'base64').toString('utf8');
-  const pass = decoded.split(':').slice(1).join(':');
-  if (pass === CONFIG.dashboardPassword) return next();
-  res.set('WWW-Authenticate', 'Basic realm="doha dashboard"');
-  return res.status(401).send('401 Unauthorized');
-}
-
 app.get('/ping', (_req, res) => res.status(200).send('doha bot is alive!'));
 
-app.get('/', authDashboard, (_req, res) => {
+app.get('/', (_req, res) => {
   res.json({
     status: client.isReady() ? 'online' : 'connecting',
     bot: client.user ? client.user.tag : null,
@@ -366,7 +351,7 @@ setInterval(async () => {
   }
 }, 30000);
 
-client.once('clientReady', () => {
+client.once('ready', () => {
   console.log(`✅ بوت سيرفر doha شغال باسم: ${client.user.tag}`);
 });
 
