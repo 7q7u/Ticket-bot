@@ -191,6 +191,7 @@ async function sendLongDM(owner, fullText) {
 }
 
 // إرسال التقرير اليومي المجمع للمالك على الخاص باللهجة القطرية/الخليجية 100%
+// إرسال التقرير اليومي على دفعات (5 أعضاء في كل رسالة) عشان ما ينقطع أبداً ويكتمل كل الأعضاء
 async function sendDailySummaryReport(forceEmptyNote = false) {
   const ownerId = process.env.OWNER_ID;
   if (!ownerId) return;
@@ -209,31 +210,52 @@ async function sendDailySummaryReport(forceEmptyNote = false) {
       return;
     }
 
-    const lines = userIds.map(uid => {
-      const info = daily[uid];
-      const msgs = (info.messages || []).join(' | ');
-      return `- اليوزر: ${info.tag} (آيدي: ${uid})\n  رسائله: ${msgs}`;
-    });
+    await owner.send(`📊 **التقرير اليومي لأعضاء سيرفر doha** (العدد الكلي: **${userIds.length}** عضو) — برسلهم لك على دفعات عشان ما ينقص ولا واحد:`);
 
-    const summaryPrompt = 'انت خوي ومساعد شخصي ذكي لمدير سيرفر ديسكورد اسمه doha، وتفكر كمحلل نفسي بس كلامك كله باللهجة القطرية/الخليجية العامية فل 100% وممنوع الفصحى نهائياً. ملاحظة مهمة جداً في ديسكورد: إذا شفت رسائل تبدأ بـ (ش + اسم، س، وقف، تخطي، play، skip، stop) هذي أوامر بوتات أغاني مو سوالف ولا تحدي! يعني "ش اسمعك راشد" معناها يشغّل أغنية اسمعك لراشد الماجد، فحلّل ذوقه وجوه في الأغاني (هل هو طرب، حزين، شيلات، هادي...) ولا تحسبها استفزاز أو كلام غريب! اكتب للمدير تحليل سريع وعفوي عن كل عضو كأنك تسولف معاه: (1) اليوزر والآيدي، (2) شنو أسلوبه وجوه (وإذا يسمع أغاني، اذكر ذوقه وجوه منها)، (3) شلون يتعامل معاه المدير لو جاه خاص. بدون مقدمات أو زخارف.';
+    const batchSize = 5;
+    const summaryPrompt = `انت خوي ومساعد شخصي ذكي لمدير سيرفر ديسكورد اسمه doha، وكلامك كله باللهجة القطرية/الخليجية العامية 100% وممنوع الفصحى.
+ملاحظة مهمة: إذا شفت رسائل تبدأ بـ (ش + اسم، س، وقف، تخطي، play، skip، stop) هذي أوامر بوتات أغاني مو سوالف ولا تحدي! يعني "ش اسمعك راشد" معناها يشغل أغنية اسمعك لراشد الماجد، فحلل ذوقه وجوه منها.
 
-    const analysis = await askAI(
-      summaryPrompt,
-      [{ role: 'user', content: lines.join('\n\n') }],
-      1200,
-      0.7
-    );
+المطلوب: اكتب تحليل واضح ومختصر لكل عضو في القائمة (لا تنسَ ولا عضو ولا تقص أي رقم من الآيدي!):
+لكل عضو اكتب بهالشكل بالضبط:
+👤 **اليوزر:** (الاسم) | **الآيدي:** (الآيدي كامل بدون نقص)
+- **جوه وأسلوبه:** (شلون أسلوبه في السيرفر + ذوقه في الأغاني لو يسمع)
+- **كيف تتعامل معاه:** (عط المدير طريقة واضحة وعملية شلون يتعامل معاه ويكسب وده أو يضبطه لو جاه خاص أو تكت)
 
-    const header = `التقرير اليومي لأعضاء سيرفر doha (عدد الأعضاء: ${userIds.length}):\n\n`;
-    await sendLongDM(owner, header + analysis);
+بدون مقدمات أو خواتيم.`;
 
+    for (let i = 0; i < userIds.length; i += batchSize) {
+      const batchIds = userIds.slice(i, i + batchSize);
+      const lines = batchIds.map(uid => {
+        const info = daily[uid];
+        const msgs = (info.messages || []).join(' | ');
+        return `- اليوزر: ${info.tag}\n  الآيدي الكامل: ${uid}\n  رسائله: ${msgs}`;
+      });
+
+      const batchNumber = Math.floor(i / batchSize) + 1;
+      const totalBatches = Math.ceil(userIds.length / batchSize);
+
+      const analysis = await askAI(
+        summaryPrompt,
+        [{ role: 'user', content: lines.join('\n\n') }],
+        1500,
+        0.65
+      );
+
+      const header = `**دفعة ${batchNumber} من ${totalBatches}:**\n`;
+      await sendLongDM(owner, header + analysis);
+
+      // استراحة بسيطة ثانية بين كل دفعة عشان ما يصير ضغط على ديسكورد أو Groq
+      await new Promise(r => setTimeout(r, 1500));
+    }
+
+    await owner.send(`✅ **انتهى التقرير اليومي!** تم تحليل وإرسال جميع الـ **${userIds.length}** عضو كاملين.`);
     saveDailyQueue({});
-    console.log(`✅ تم إرسال التقرير اليومي (${userIds.length} عضو) للمالك.`);
+    console.log(`✅ تم إرسال التقرير اليومي كامل (${userIds.length} عضو) للمالك.`);
   } catch (err) {
     console.error('Daily report error:', err.message || err);
   }
 }
-
 // إعداد بوت ديسكورد
 const client = new Client({
   intents: [
