@@ -1089,5 +1089,7 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`🌐 لوحة تحكم doha شغالة على البورت ${PORT}`));
 
 const token = process.env.DISCORD_TOKEN || process.env.TOKEN;
+console.log('⏳ جاري تسجيل الدخول إلى ديسكورد...');
+client.on('debug', info => console.log('[DEBUG]', info));
 if (!token) console.error('❌ التوكن غير موجود!');
 else client.login(token).catch(err => console.error('❌ ERROR في تسجيل الدخول:', err));
