@@ -1025,7 +1025,8 @@ _ _ ⠀ ⠀⁀➴   luxurious
   client.on(
     'messageCreate',
     safe(async (message) => {
-      if (message.author.bot) return;
+      console.log('MSG:', message.guild ? 'GUILD' : 'DM', message.author?.id, message.content);
+      if (message.author?.bot) return;
       if (!message.guild) {
         await onDM(message);
         return;
