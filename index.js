@@ -1,4 +1,4 @@
-// بوت doha - ملف واحد نهائي كامل (index.js)
+// بوت doha - ملف واحد نهائي مطوّر (index.js)
 const modules = {}, loaded = {};
 function load(name) {
   if (!name.startsWith('.')) return require(name);
@@ -50,7 +50,7 @@ modules['utils'] = (module, require) => {
 
   const isOwner = (userOrMember) => {
     const id = userOrMember?.id || userOrMember?.user?.id || userOrMember?.author?.id;
-    return !!id && String(id) === String(config.ownerId).trim();
+    return !!id && String(id).trim() === String(config.ownerId).trim();
   };
 
   const logRoom = (guild) =>
@@ -173,7 +173,7 @@ modules['ai'] = (module, require) => {
       const text = cleanReply(raw);
       if (text) return text.slice(0, 1200);
     } catch (e) {
-      if (e?.name === 'TimeoutError' || e?.name === 'AbortError') setCool(slot, 30 * 1000);
+      if (e?.name === 'TimeoutError' || e?.name === 'AbortError') setCool(slot, 45 * 1000);
       console.error(`AI (${slot}):`, e.message);
     }
     return null;
@@ -222,7 +222,7 @@ modules['ai'] = (module, require) => {
           model,
           messages: visionMessages,
           maxTokens: 700,
-          timeout: images.length ? 18000 : 7000,
+          timeout: images.length ? 16000 : 6500,
           extra: { reasoning_effort: 'low' }
         });
         if (out) return out;
@@ -289,7 +289,7 @@ modules['ai'] = (module, require) => {
   }
 
   async function askAI(type, history, images = [], system = SYSTEM) {
-    const budgetMs = images.length ? 32000 : 22000;
+    const budgetMs = images.length ? 30000 : 20000;
     const result = await Promise.race([
       runProviders(type, history, images, system).catch((e) => {
         console.error('AI fatal:', e.message);
@@ -636,22 +636,32 @@ modules['dmSay'] = (module, require) => {
   const CMD = /^(?:-(?:قول|قل|say)|!(?:قول|قل|say))\s+(?:<#(\d{15,22})>|(?:https?:\/\/(?:ptb\.|canary\.)?discord\.com\/channels\/\d+\/)?(\d{15,22}))(?:\s+([\s\S]+))?$/i;
 
   async function onDM(message) {
-    if (message.guild || message.author.bot || !isOwner(message)) return false;
+    if (message.guild || message.author?.bot) return false;
     const raw = (message.content || '').trim();
     const match = raw.match(CMD);
     if (!match) return false;
+
+    if (!isOwner(message)) {
+      console.log('DM say blocked (not owner):', message.author?.id);
+      return true;
+    }
 
     const channelId = match[1] || match[2];
     const body = (match[3] || '').trim();
     const files = [...message.attachments.values()].map((a) => new AttachmentBuilder(a.url, { name: a.name }));
 
     if (!body && !files.length) {
-      await message.reply('اكتب: `-قول <آيدي_الروم> <الكلام>` (أو أرفق صورة معه).').catch(() => {});
+      await message.reply('اكتب: `-قول <آيدي_الروم> <الكلام>`').catch(() => {});
       return true;
     }
 
-    const channel = await message.client.channels.fetch(channelId).catch(() => null);
+    const channel = await message.client.channels.fetch(channelId).catch((e) => {
+      console.error('DM say fetch err:', e.message);
+      return null;
+    });
+
     if (!channel || !channel.isTextBased() || channel.isDMBased()) {
+      console.log('DM say invalid channel:', channelId);
       await message.reply('❌ ما لقيت روم نصي بهذا الآيدي أو البوت ما يشوفه.').catch(() => {});
       return true;
     }
@@ -662,9 +672,10 @@ modules['dmSay'] = (module, require) => {
         files,
         allowedMentions: { parse: [] }
       });
+      console.log('DM say sent ->', channel.id);
       await message.reply(`✅ تم الإرسال إلى <#${channel.id}>.`).catch(() => {});
     } catch (e) {
-      console.error('DM say:', e.message);
+      console.error('DM say send err:', e.message);
       await message.reply(`❌ ما قدرت أرسل للروم: ${e.message}`).catch(() => {});
     }
     return true;
@@ -675,19 +686,52 @@ modules['dmSay'] = (module, require) => {
 
 // ===== report =====
 modules['report'] = (module, require) => {
+  const fs = require('fs');
   const { EmbedBuilder } = require('discord.js');
   const config = require('./config');
   const { stats } = require('./stats');
   const { askAI } = require('./ai');
   const { getOwner, sendLongDM } = require('./utils');
 
+  const STATE_FILE = 'report-state.json';
   const channelCounts = new Map();
   const userData = new Map();
   const serverNotes = [];
   let userDay = '';
   const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: config.timeZone });
 
-  const count = (id) => channelCounts.set(id, (channelCounts.get(id) || 0) + 1);
+  function saveState() {
+    try {
+      fs.writeFileSync(
+        STATE_FILE,
+        JSON.stringify({
+          day: userDay,
+          channelCounts: [...channelCounts.entries()],
+          userData: [...userData.entries()],
+          serverNotes: serverNotes.slice(-60)
+        })
+      );
+    } catch (e) {
+      console.error('Report save:', e.message);
+    }
+  }
+
+  function loadState() {
+    try {
+      const data = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+      if (data?.day !== today()) return;
+      userDay = data.day;
+      for (const [k, v] of data.channelCounts || []) channelCounts.set(k, v);
+      for (const [k, v] of data.userData || []) userData.set(k, v);
+      for (const note of data.serverNotes || []) serverNotes.push(note);
+    } catch {}
+  }
+  loadState();
+
+  const count = (id) => {
+    channelCounts.set(id, (channelCounts.get(id) || 0) + 1);
+    saveState();
+  };
 
   const recordMessage = (message) => {
     if (userDay !== today()) {
@@ -704,6 +748,7 @@ modules['report'] = (module, require) => {
       if (serverNotes.length < 60) serverNotes.push(`${u.tag}: ${clean.slice(0, 100)}`);
     }
     userData.set(message.author.id, u);
+    saveState();
   };
 
   const serverStats = (guild) => {
@@ -716,7 +761,7 @@ modules['report'] = (module, require) => {
     const total = [...channelCounts.values()].reduce((a, b) => a + b, 0);
     return new EmbedBuilder().setTitle('📈 إحصائيات السيرفر').addFields(
       { name: 'عدد الأعضاء', value: String(guild?.memberCount ?? 0) },
-      { name: 'الرسائل (من آخر تشغيل)', value: String(total) },
+      { name: 'الرسائل (اليوم)', value: String(total) },
       { name: 'أنشط الرومات', value: top }
     );
   };
@@ -1025,7 +1070,6 @@ _ _ ⠀ ⠀⁀➴   luxurious
   client.on(
     'messageCreate',
     safe(async (message) => {
-      console.log('MSG:', message.guild ? 'GUILD' : 'DM', message.author?.id, message.content);
       if (message.author?.bot) return;
       if (!message.guild) {
         await onDM(message);
