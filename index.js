@@ -130,7 +130,7 @@ modules['ai'] = (module, require) => {
     try {
       const res = await fetch('https://api.groq.com/openai/v1/models', {
         headers: { Authorization: `Bearer ${key}` },
-        signal: AbortSignal.timeout(5000)
+        signal: AbortSignal.timeout(3500)
       });
       if (!res.ok) throw new Error(String(res.status));
       const ids = (await res.json()).data
@@ -165,17 +165,21 @@ modules['ai'] = (module, require) => {
         setCool(slot, 2 * 60 * 1000);
         throw new Error('503 busy (cooling 2m)');
       }
-      if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 180)}`);
+      if (!res.ok) {
+        if (res.status === 404) setCool(slot, 60 * 60 * 1000);
+        throw new Error(`${res.status} ${(await res.text()).slice(0, 180)}`);
+      }
       const raw = (await res.json()).choices?.[0]?.message?.content || '';
       const text = cleanReply(raw);
       if (text) return text.slice(0, 1200);
     } catch (e) {
+      if (e?.name === 'TimeoutError' || e?.name === 'AbortError') setCool(slot, 30 * 1000);
       console.error(`AI (${slot}):`, e.message);
     }
     return null;
   }
 
-  async function askAI(type, history, images = [], system = SYSTEM) {
+  async function runProviders(type, history, images, system) {
     const baseMessages = [{ role: 'system', content: `${system}\nنوع التكت: ${type}` }, ...history];
     const visionMessages = images.length
       ? baseMessages.map((m, idx) =>
@@ -199,7 +203,7 @@ modules['ai'] = (module, require) => {
     const openRouterKeys = parseKeys('OPENROUTER_API_KEYS', 'OPENROUTER_API_KEY');
     const customKeys = parseKeys('OPENAI_COMPAT_KEYS', 'OPENAI_COMPAT_KEY');
 
-    // 1) Gemini (الموديلات المذكورة في اللوجات + أي موديل مخصص في config)
+    // 1) Gemini
     const geminiModels = [
       process.env.GEMINI_MODEL,
       config.geminiModel,
@@ -209,8 +213,8 @@ modules['ai'] = (module, require) => {
       .map((m) => (m || '').replace(/^models\//, '').trim())
       .filter((v, i, a) => v && !/gemini-2\.(0|5)-flash/i.test(v) && a.indexOf(v) === i);
 
-    for (const key of geminiKeys) {
-      for (const model of geminiModels) {
+    for (const key of geminiKeys.slice(0, 2)) {
+      for (const model of geminiModels.slice(0, 2)) {
         const out = await callOpenAICompat({
           name: 'Gemini',
           url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
@@ -218,7 +222,7 @@ modules['ai'] = (module, require) => {
           model,
           messages: visionMessages,
           maxTokens: 700,
-          timeout: images.length ? 30000 : 7000,
+          timeout: images.length ? 18000 : 7000,
           extra: { reasoning_effort: 'low' }
         });
         if (out) return out;
@@ -228,8 +232,8 @@ modules['ai'] = (module, require) => {
     // 2) Groq (للنصوص)
     if (!images.length && groqKeys.length) {
       const models = await getGroqModels(groqKeys[0]);
-      for (const key of groqKeys) {
-        for (const model of models) {
+      for (const key of groqKeys.slice(0, 2)) {
+        for (const model of models.slice(0, 2)) {
           const out = await callOpenAICompat({
             name: 'Groq',
             url: 'https://api.groq.com/openai/v1/chat/completions',
@@ -237,7 +241,7 @@ modules['ai'] = (module, require) => {
             model,
             messages: baseMessages,
             maxTokens: 450,
-            timeout: 12000
+            timeout: 8000
           });
           if (out) return out;
         }
@@ -249,8 +253,8 @@ modules['ai'] = (module, require) => {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    for (const key of openRouterKeys) {
-      for (const model of orModels) {
+    for (const key of openRouterKeys.slice(0, 2)) {
+      for (const model of orModels.slice(0, 2)) {
         const out = await callOpenAICompat({
           name: 'OpenRouter',
           url: 'https://openrouter.ai/api/v1/chat/completions',
@@ -258,7 +262,7 @@ modules['ai'] = (module, require) => {
           model,
           messages: images.length ? visionMessages : baseMessages,
           maxTokens: 600,
-          timeout: 18000
+          timeout: 10000
         });
         if (out) return out;
       }
@@ -267,7 +271,7 @@ modules['ai'] = (module, require) => {
     // 4) مزود إضافي متوافق مع OpenAI
     if (process.env.OPENAI_COMPAT_URL && customKeys.length) {
       const model = process.env.OPENAI_COMPAT_MODEL || 'gpt-4o-mini';
-      for (const key of customKeys) {
+      for (const key of customKeys.slice(0, 2)) {
         const out = await callOpenAICompat({
           name: 'CustomAI',
           url: process.env.OPENAI_COMPAT_URL,
@@ -275,16 +279,100 @@ modules['ai'] = (module, require) => {
           model,
           messages: baseMessages,
           maxTokens: 500,
-          timeout: 15000
+          timeout: 9000
         });
         if (out) return out;
       }
     }
 
-    return 'الضغط عالي حالياً على كل المزودين، جرّب بعد شوي أو ناد الإدارة.';
+    return null;
+  }
+
+  async function askAI(type, history, images = [], system = SYSTEM) {
+    const budgetMs = images.length ? 32000 : 22000;
+    const result = await Promise.race([
+      runProviders(type, history, images, system).catch((e) => {
+        console.error('AI fatal:', e.message);
+        return null;
+      }),
+      new Promise((resolve) => setTimeout(() => resolve(null), budgetMs))
+    ]);
+
+    return result || 'الضغط عالي حالياً على كل المزودين، جرّب بعد شوي أو ناد الإدارة.';
   }
 
   module.exports = { askAI };
+};
+
+// ===== images =====
+modules['images'] = (module, require) => {
+  const { EmbedBuilder, AttachmentBuilder } = require('discord.js');
+  const stats = require('./stats');
+  const { getOwner } = require('./utils');
+
+  const cache = new Map();
+  const MAX_MESSAGES = 120;
+
+  function cacheImages(message) {
+    const files = [...message.attachments.values()]
+      .filter((a) => /^image\/(png|jpe?g|webp|gif)/i.test(a.contentType || '') && a.size <= 8 * 1024 * 1024)
+      .slice(0, 4);
+    if (!files.length) return Promise.resolve([]);
+
+    const job = Promise.all(
+      files.map(async (a) => {
+        try {
+          const res = await fetch(a.url, { signal: AbortSignal.timeout(8000) });
+          if (!res.ok) return null;
+          return {
+            buffer: Buffer.from(await res.arrayBuffer()),
+            type: (a.contentType || 'image/png').split(';')[0],
+            name: (a.name || 'image.png').replace(/[^a-zA-Z0-9._-]/g, '_'),
+            authorId: message.author.id,
+            authorTag: message.author.tag,
+            channelId: message.channel.id
+          };
+        } catch {
+          return null;
+        }
+      })
+    ).then((list) => list.filter(Boolean));
+
+    cache.set(message.id, job);
+    if (cache.size > MAX_MESSAGES) cache.delete(cache.keys().next().value);
+    setTimeout(() => cache.delete(message.id), 6 * 60 * 60 * 1000).unref();
+    return job;
+  }
+
+  async function onDelete(message) {
+    const job = cache.get(message.id);
+    if (!job || !message.guild) return;
+    cache.delete(message.id);
+    const images = await job;
+    if (!images.length) return;
+
+    const owner = await getOwner(message.client);
+    if (!owner) return;
+
+    for (const [i, img] of images.entries()) {
+      stats.add('deletedImagesLogged');
+      const name = `deleted_${i}_${img.name}`;
+      const embed = new EmbedBuilder()
+        .setTitle('🖼️ صورة محذوفة')
+        .addFields(
+          { name: 'العضو', value: `${img.authorTag} (${img.authorId})` },
+          { name: 'الروم', value: `<#${img.channelId}>` }
+        )
+        .setImage(`attachment://${name}`)
+        .setTimestamp();
+
+      await owner
+        .send({ embeds: [embed], files: [new AttachmentBuilder(img.buffer, { name })] })
+        .catch((e) => console.error('DM image:', e.message));
+    }
+  }
+
+  module.exports = { cacheImages, onDelete };
 };
 
 // ===== partner =====
@@ -465,11 +553,9 @@ modules['tickets'] = (module, require) => {
     const fetched = await message.channel.messages.fetch({ limit: 50, before: message.id }).catch(() => new Map());
     const humanPrev = [...fetched.values()].filter((m) => !m.author.bot);
 
-    // كل البشر النشطين في التكت (بمن فيهم كاتب الرسالة الحالية) بدون تفريق بين أونر وعضو
     const activeHumans = new Set([message.author.id, ...humanPrev.slice(0, 12).map((m) => m.author.id)]);
     const twoOrMoreHumans = activeHumans.size >= 2;
 
-    // كم رسالة كتبها نفس الشخص ورا بعض منذ آخر رسالة من بشري آخر
     const lastOtherIdx = humanPrev.findIndex((m) => m.author.id !== message.author.id);
     const streakFromAuthor = 1 + (lastOtherIdx === -1 ? humanPrev.length : lastOtherIdx);
 
