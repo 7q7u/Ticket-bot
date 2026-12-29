@@ -50,14 +50,14 @@ modules['utils'] = (module, require) => {
 
   const isOwner = (userOrMember) => {
     const id = userOrMember?.id || userOrMember?.user?.id || userOrMember?.author?.id;
-    return !!id && id === config.ownerId;
+    return !!id && String(id) === String(config.ownerId).trim();
   };
 
   const logRoom = (guild) =>
     guild?.channels.cache.find((c) => c.name === config.ticketLogRoomName && c.isTextBased());
 
   const getOwner = async (client) =>
-    client.users.fetch(config.ownerId).catch(() => null);
+    client.users.fetch(String(config.ownerId).trim()).catch(() => null);
 
   const sendLongDM = async (owner, text) => {
     const limit = 1900;
@@ -633,11 +633,12 @@ modules['dmSay'] = (module, require) => {
   const { AttachmentBuilder } = require('discord.js');
   const { isOwner } = require('./utils');
 
-  const CMD = /^(?:-(?:قول|قل|say)|!(?:قول|قل|say))\s+(?:<#(\d+)>|(?:https?:\/\/discord\.com\/channels\/\d+\/)?(\d{15,22}))(?:\s+([\s\S]+))?$/i;
+  const CMD = /^(?:-(?:قول|قل|say)|!(?:قول|قل|say))\s+(?:<#(\d{15,22})>|(?:https?:\/\/(?:ptb\.|canary\.)?discord\.com\/channels\/\d+\/)?(\d{15,22}))(?:\s+([\s\S]+))?$/i;
 
   async function onDM(message) {
     if (message.guild || message.author.bot || !isOwner(message)) return false;
-    const match = message.content.trim().match(CMD);
+    const raw = (message.content || '').trim();
+    const match = raw.match(CMD);
     if (!match) return false;
 
     const channelId = match[1] || match[2];
