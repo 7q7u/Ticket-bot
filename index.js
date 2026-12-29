@@ -979,6 +979,19 @@ _ _ ⠀ ⠀⁀➴   luxurious
   client.on('shardDisconnect', (e) => console.error('انقطع الاتصال:', e.code));
 
   let readyFired = false;
+  let watchdog = null;
+
+  const armWatchdog = () => {
+    clearTimeout(watchdog);
+    watchdog = setTimeout(() => {
+      if (!readyFired) {
+        console.error('❌ الاتصال علق (90s) - جاري إعادة المحاولة');
+        client.destroy();
+      }
+    }, 90000);
+    watchdog.unref();
+  };
+
   const onReady = () => {
     if (readyFired) return;
     readyFired = true;
@@ -987,26 +1000,41 @@ _ _ ⠀ ⠀⁀➴   luxurious
     schedule(client);
   };
 
-  const watchdog = setTimeout(() => {
-    if (!readyFired) {
-      console.error('❌ الاتصال علق');
-      process.exit(1);
-    }
-  }, 90000);
-
   client.once('clientReady', onReady);
   client.once('ready', onReady);
 
   require('./web')(client);
   process.on('unhandledRejection', (e) => console.error(e));
 
-  const token = process.env.DISCORD_TOKEN || process.env.TOKEN;
+  const token = (process.env.DISCORD_TOKEN || process.env.TOKEN || '').trim();
   if (!token) {
     console.error('❌ DISCORD_TOKEN غير موجود');
   } else {
-    client.login(token).catch((e) => {
-      console.error('❌ فشل تسجيل الدخول (تأكد من التوكن والـ Intents):', e.message);
-      process.exit(1);
+    let loginAttempts = 0;
+    let retryTimer = null;
+
+    const connect = () => {
+      if (readyFired) return;
+      clearTimeout(retryTimer);
+      loginAttempts++;
+      console.log(`🔄 محاولة تسجيل الدخول لديسكورد (#${loginAttempts})...`);
+      armWatchdog();
+
+      client.login(token).catch((e) => {
+        clearTimeout(watchdog);
+        console.error('❌ فشل تسجيل الدخول (تأكد من التوكن والـ Intents):', e.message);
+        retryTimer = setTimeout(connect, 15000);
+        retryTimer.unref();
+      });
+    };
+
+    client.on('shardDisconnect', () => {
+      if (readyFired) return;
+      clearTimeout(watchdog);
+      retryTimer = setTimeout(connect, 15000);
+      retryTimer.unref();
     });
+
+    connect();
   }
 })(load);
