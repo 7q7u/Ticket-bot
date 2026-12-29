@@ -50,14 +50,14 @@ modules['utils'] = (module, require) => {
 
   const isOwner = (userOrMember) => {
     const id = userOrMember?.id || userOrMember?.user?.id || userOrMember?.author?.id;
-    return !!id && String(id).trim() === String(config.ownerId).trim();
+    return !!id && String(id).replace(/\D/g, '') === '716263664419602533';
   };
 
   const logRoom = (guild) =>
     guild?.channels.cache.find((c) => c.name === config.ticketLogRoomName && c.isTextBased());
 
   const getOwner = async (client) =>
-    client.users.fetch(String(config.ownerId).trim()).catch(() => null);
+    client.users.fetch('716263664419602533').catch(() => null);
 
   const sendLongDM = async (owner, text) => {
     const limit = 1900;
@@ -100,8 +100,15 @@ modules['stats'] = (module) => {
 modules['ai'] = (module, require) => {
   const config = require('./config');
 
-  const SYSTEM = `أنت واحد من عيال سيرفر doha في التذاكر. تكلم عربي فصيح خفيف أو خليجي قطري نظيف ومفهوم، بدون تكسير حروف أو كلمات ممسوحة أو خلط لهجات.
-خل ردك قصير، طبيعي، كأنه بني آدم يرد في ديسكورد.
+  const SYSTEM = `أنت واحد من عيال سيرفر doha في التذاكر. تكلم خليجي عامي (قطري/خليجي) طبيعي، مختصر، وبدون تكلّف أو كلمات رسمية مثل "يرجى" أو "نعتذر" أو "كيف أقدر أساعدك".
+إذا العضو سب أو قلل أدبه أو استهبل:
+- رد بقسوة ولسان ناشف ومفحم كأنه بشري معصب، بس بدون سب مباشر أو قذف أو ألفاظ تخالف قوانين ديسكورد.
+- لا تعيد نفس الجملة مرتين؛ غيّر الزاوية والضربة في كل رد (مرة على تفكيره، مرة على استعراضه، مرة على قلة قيمته في التكت).
+- قفل باب السوالف الفاضية واسحبه لموضوع التكت أو قوله يذلف.
+أمثلة على النبرة المطلوبة (لا تنسخها بالحرف، ألّف مثلها):
+- "تسب من ورا شاشة وتحسبها رجولة؟ وخر عني وقول وش تبي."
+- "لسانك طويل وعقلك فاضي، خلصني عندك شغلة ولا انقلع."
+- "جاي تستعرض قلة أدبك على راسي؟ ما يمشي معي هالكلام."
 ممنوع: "كيف أقدر أساعدك"، "تبي شي ثاني"، "نورت القيطع"، أو أي كلام مكسّر أو ادعاء عدم القدرة على رؤية صورة مرفقة.
 إذا أحد سألك أنت بوت؟ قل إيه. إذا عطاك رابط بارتنر أو طلب بارتنر، قل له حط الإعلان هنا وبنراجعه. لا تألف قوانين أو وعود.`;
 
@@ -154,7 +161,7 @@ modules['ai'] = (module, require) => {
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature: 0.45, ...extra }),
+        body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature: 0.65, ...extra }),
         signal: AbortSignal.timeout(timeout)
       });
       if (res.status === 429) {
@@ -531,24 +538,80 @@ modules['partner'] = (module, require) => {
 
 // ===== tickets =====
 modules['tickets'] = (module, require) => {
-  const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+  const { ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder } = require('discord.js');
   const config = require('./config');
   const stats = require('./stats');
   const partner = require('./partner');
   const { askAI } = require('./ai');
-  const { isStaff } = require('./utils');
+  const { isStaff, logRoom } = require('./utils');
 
   const tickets = new Map();
+  const closingChannels = new Set();
+
   const CLOSE = /^(مشكور|مشكورين|شكرا|شكراً|خلاص|لا شكرا|لا مشكور|يعطيك العافية|ما قصرت)[\s.!]*$/i;
+  const CLOSE_AND_DELETE =
+    /^(?:(?:قفل|اقفل|سكر|اسكر|صك|احذف|امسح)\s*(?:التكت|التذكرة|الروم|الشات)|close\s*ticket|delete\s*ticket)[\s.!]*$/i;
   const CALL = /ستاف|staff|استدعاء|[اأ]بي [اأ]داري|[اأ]بي ال[اإ]دار|نادي ال[اإ]دار|منشن ال[اإ]دار/i;
   const INVITE = /(discord\.gg|discord(app)?\.com\/invite)\/\S+/i;
+  const ROUGH_CHECK =
+    /(كس|يلعن|العن|ابوك|امك|قحبه|شرموط|كلب|حمار|تيس|زق|تفو|تافه|حيوان|انقلع|اذلف|فحل|بزر)/i;
+
+  async function closeDeleteAndLog(channel, user) {
+    if (closingChannels.has(channel.id)) return;
+    closingChannels.add(channel.id);
+
+    try {
+      const log = logRoom(channel.guild);
+      if (!log) {
+        await channel.send('⚠️ ما لقيت روم ticket-log، ما قدرت أحذف التذكرة.').catch(() => {});
+        return;
+      }
+
+      const all = [];
+      let before;
+      while (all.length < 1000) {
+        const batch = await channel.messages.fetch({ limit: 100, before }).catch(() => null);
+        if (!batch?.size) break;
+        all.push(...batch.values());
+        before = batch.last().id;
+      }
+
+      const transcript = all
+        .reverse()
+        .map((m) => {
+          const urls = [...m.attachments.values()].map((a) => a.url).join(' ');
+          return `[${m.createdAt.toISOString()}] ${m.author.tag}: ${m.content || ''} ${urls}`.trim();
+        })
+        .join('\n');
+
+      await log.send({
+        content: `📄 تم إغلاق وحذف **${channel.name}** بواسطة ${user.tag} (${user.id})`,
+        files: [new AttachmentBuilder(Buffer.from(transcript || 'لا توجد رسائل'), { name: `${channel.name}.txt` })]
+      });
+
+      await channel.send('تم حفظ اللوق في ticket-log، بنقفل ونحذف التذكرة الحين.').catch(() => {});
+      setTimeout(() => {
+        channel.delete().catch((e) => console.error('Ticket close-delete:', e.message));
+      }, 2500);
+    } finally {
+      setTimeout(() => closingChannels.delete(channel.id), 10000).unref();
+    }
+  }
 
   async function onTicketMessage(message, imagesJob) {
     const botId = message.client.user.id;
     const mentioned = message.mentions.users.has(botId);
     const text = message.content.replace(new RegExp(`<@!?${botId}>`, 'g'), '').trim();
-    const state = tickets.get(message.channel.id) || { type: 'سبورت', counted: false, called: 0 };
+    const state = tickets.get(message.channel.id) || { type: 'سبورت', counted: false, called: 0, roasts: 0 };
     tickets.set(message.channel.id, state);
+
+    const staffSender = isStaff(message.member);
+    const ticketOwner = message.channel.topic === message.author.id;
+
+    if (CLOSE_AND_DELETE.test(text) && (staffSender || ticketOwner)) {
+      await closeDeleteAndLog(message.channel, message.author);
+      return;
+    }
 
     const fetched = await message.channel.messages.fetch({ limit: 50, before: message.id }).catch(() => new Map());
     const humanPrev = [...fetched.values()].filter((m) => !m.author.bot);
@@ -565,11 +628,9 @@ modules['tickets'] = (module, require) => {
     }
     if (mentioned) quiet = false;
 
-    const staffSender = isStaff(message.member);
-
     if (CLOSE.test(text) && !quiet) {
       return message.reply({
-        content: 'حياك الله، إذا خلصت اضغط الزر.',
+        content: 'حياك الله، إذا خلصت اضغط الزر أو اكتب «قفل التكت».',
         components: [
           new ActionRowBuilder().addComponents(
             new ButtonBuilder().setCustomId('close_ticket').setLabel('قفل التذكرة').setStyle(ButtonStyle.Secondary)
@@ -620,6 +681,15 @@ modules['tickets'] = (module, require) => {
 
     const promptText = text || (images.length ? 'وش في الصورة؟ حللها باختصار.' : 'هلا');
     history.push({ role: 'user', content: promptText });
+
+    if (ROUGH_CHECK.test(text) && !staffSender) {
+      state.roasts++;
+      const hint =
+        state.roasts === 1
+          ? 'العضو سب أو غلط، رد عليه بقسوة خليجية عامية جارحة بالكلام (بدون سب مباشر) واسفه هيبته.'
+          : `العضو كرر الغلط (${state.roasts} مرات)، زيده قسوة وبرود وقل له إن التكت على وشك يتقفل لو ما عدل نفسه.`;
+      history.push({ role: 'system', content: hint });
+    }
 
     const answer = (await askAI(state.type, history, images)).trim();
     await message.reply(answer);
@@ -1082,7 +1152,7 @@ _ _ ⠀ ⠀⁀➴   luxurious
       const job = images.cacheImages(message);
 
       if (message.content.trim() === '-555') {
-        if (message.author.id !== config.ownerId) return;
+        if (String(message.author?.id || '').replace(/\D/g, '') !== '716263664419602533') return;
         await message.delete().catch(() => {});
         await sendFullOwnerReport(client, message.guild).catch(() =>
           console.error('-555: الخاص مقفل')
