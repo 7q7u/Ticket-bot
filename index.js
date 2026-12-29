@@ -49,7 +49,7 @@ modules['utils'] = (module, require) => {
       member.roles.cache.has(config.staffRoleId));
 
   const isOwner = (userOrMember) => {
-    const id = userOrMember?.id || userOrMember?.user?.id;
+    const id = userOrMember?.id || userOrMember?.user?.id || userOrMember?.author?.id;
     return !!id && id === config.ownerId;
   };
 
@@ -628,6 +628,50 @@ modules['tickets'] = (module, require) => {
   module.exports = { onTicketMessage };
 };
 
+// ===== dmSay (إرسال للرومات من الخاص للأونر فقط) =====
+modules['dmSay'] = (module, require) => {
+  const { AttachmentBuilder } = require('discord.js');
+  const { isOwner } = require('./utils');
+
+  const CMD = /^(?:-(?:قول|قل|say)|!(?:قول|قل|say))\s+(?:<#(\d+)>|(?:https?:\/\/discord\.com\/channels\/\d+\/)?(\d{15,22}))(?:\s+([\s\S]+))?$/i;
+
+  async function onDM(message) {
+    if (message.guild || message.author.bot || !isOwner(message)) return false;
+    const match = message.content.trim().match(CMD);
+    if (!match) return false;
+
+    const channelId = match[1] || match[2];
+    const body = (match[3] || '').trim();
+    const files = [...message.attachments.values()].map((a) => new AttachmentBuilder(a.url, { name: a.name }));
+
+    if (!body && !files.length) {
+      await message.reply('اكتب: `-قول <آيدي_الروم> <الكلام>` (أو أرفق صورة معه).').catch(() => {});
+      return true;
+    }
+
+    const channel = await message.client.channels.fetch(channelId).catch(() => null);
+    if (!channel || !channel.isTextBased() || channel.isDMBased()) {
+      await message.reply('❌ ما لقيت روم نصي بهذا الآيدي أو البوت ما يشوفه.').catch(() => {});
+      return true;
+    }
+
+    try {
+      await channel.send({
+        content: body || undefined,
+        files,
+        allowedMentions: { parse: [] }
+      });
+      await message.reply(`✅ تم الإرسال إلى <#${channel.id}>.`).catch(() => {});
+    } catch (e) {
+      console.error('DM say:', e.message);
+      await message.reply(`❌ ما قدرت أرسل للروم: ${e.message}`).catch(() => {});
+    }
+    return true;
+  }
+
+  module.exports = { onDM };
+};
+
 // ===== report =====
 modules['report'] = (module, require) => {
   const { EmbedBuilder } = require('discord.js');
@@ -957,11 +1001,19 @@ _ _ ⠀ ⠀⁀➴   luxurious
   const images = require('./images');
   const partner = require('./partner');
   const { onTicketMessage } = require('./tickets');
+  const { onDM } = require('./dmSay');
   const { onCommand, onButton } = require('./commands');
   const { count, recordMessage, sendFullOwnerReport, schedule } = require('./report');
 
   const client = new Client({
-    intents: [I.Guilds, I.GuildMessages, I.MessageContent, I.GuildMessageReactions, I.GuildMembers],
+    intents: [
+      I.Guilds,
+      I.GuildMessages,
+      I.MessageContent,
+      I.GuildMessageReactions,
+      I.GuildMembers,
+      I.DirectMessages
+    ],
     partials: [Partials.Message, Partials.Channel, Partials.Reaction],
     allowedMentions: { parse: [], repliedUser: false }
   });
@@ -972,7 +1024,12 @@ _ _ ⠀ ⠀⁀➴   luxurious
   client.on(
     'messageCreate',
     safe(async (message) => {
-      if (!message.guild || message.author.bot || !message.member) return;
+      if (message.author.bot) return;
+      if (!message.guild) {
+        await onDM(message);
+        return;
+      }
+      if (!message.member) return;
       count(message.channel.id);
       recordMessage(message);
       const job = images.cacheImages(message);
