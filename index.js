@@ -161,6 +161,10 @@ modules['ai'] = (module, require) => {
         setCool(slot, 15 * 60 * 1000);
         throw new Error('429 rate limit (cooling 15m)');
       }
+      if (res.status === 503) {
+        setCool(slot, 2 * 60 * 1000);
+        throw new Error('503 busy (cooling 2m)');
+      }
       if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 180)}`);
       const raw = (await res.json()).choices?.[0]?.message?.content || '';
       const text = cleanReply(raw);
@@ -214,7 +218,7 @@ modules['ai'] = (module, require) => {
           model,
           messages: visionMessages,
           maxTokens: 700,
-          timeout: images.length ? 30000 : 12000,
+          timeout: images.length ? 30000 : 7000,
           extra: { reasoning_effort: 'low' }
         });
         if (out) return out;
@@ -281,77 +285,6 @@ modules['ai'] = (module, require) => {
   }
 
   module.exports = { askAI };
-};
-
-// ===== images =====
-modules['images'] = (module, require) => {
-  const { EmbedBuilder, AttachmentBuilder } = require('discord.js');
-  const stats = require('./stats');
-  const { getOwner } = require('./utils');
-
-  const cache = new Map();
-  const MAX_MESSAGES = 120;
-
-  function cacheImages(message) {
-    const files = [...message.attachments.values()]
-      .filter((a) => /^image\/(png|jpe?g|webp|gif)/i.test(a.contentType || '') && a.size <= 8 * 1024 * 1024)
-      .slice(0, 4);
-    if (!files.length) return Promise.resolve([]);
-
-    const job = Promise.all(
-      files.map(async (a) => {
-        try {
-          const res = await fetch(a.url, { signal: AbortSignal.timeout(10000) });
-          if (!res.ok) return null;
-          return {
-            buffer: Buffer.from(await res.arrayBuffer()),
-            type: (a.contentType || 'image/png').split(';')[0],
-            name: (a.name || 'image.png').replace(/[^a-zA-Z0-9._-]/g, '_'),
-            authorId: message.author.id,
-            authorTag: message.author.tag,
-            channelId: message.channel.id
-          };
-        } catch {
-          return null;
-        }
-      })
-    ).then((list) => list.filter(Boolean));
-
-    cache.set(message.id, job);
-    if (cache.size > MAX_MESSAGES) cache.delete(cache.keys().next().value);
-    setTimeout(() => cache.delete(message.id), 6 * 60 * 60 * 1000).unref();
-    return job;
-  }
-
-  async function onDelete(message) {
-    const job = cache.get(message.id);
-    if (!job || !message.guild) return;
-    cache.delete(message.id);
-    const images = await job;
-    if (!images.length) return;
-
-    const owner = await getOwner(message.client);
-    if (!owner) return;
-
-    for (const [i, img] of images.entries()) {
-      stats.add('deletedImagesLogged');
-      const name = `deleted_${i}_${img.name}`;
-      const embed = new EmbedBuilder()
-        .setTitle('🖼️ صورة محذوفة')
-        .addFields(
-          { name: 'العضو', value: `${img.authorTag} (${img.authorId})` },
-          { name: 'الروم', value: `<#${img.channelId}>` }
-        )
-        .setImage(`attachment://${name}`)
-        .setTimestamp();
-
-      await owner
-        .send({ embeds: [embed], files: [new AttachmentBuilder(img.buffer, { name })] })
-        .catch((e) => console.error('DM image:', e.message));
-    }
-  }
-
-  module.exports = { cacheImages, onDelete };
 };
 
 // ===== partner =====
