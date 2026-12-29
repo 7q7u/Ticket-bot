@@ -631,7 +631,7 @@ modules['tickets'] = (module, require) => {
 // ===== dmSay (إرسال للرومات من الخاص للأونر فقط) =====
 modules['dmSay'] = (module, require) => {
   const { AttachmentBuilder } = require('discord.js');
-  const { isOwner } = require('./utils');
+  const config = require('./config');
 
   const CMD = /^(?:-(?:قول|قل|say)|!(?:قول|قل|say))\s+(?:<#(\d{15,22})>|(?:https?:\/\/(?:ptb\.|canary\.)?discord\.com\/channels\/\d+\/)?(\d{15,22}))(?:\s+([\s\S]+))?$/i;
 
@@ -641,8 +641,9 @@ modules['dmSay'] = (module, require) => {
     const match = raw.match(CMD);
     if (!match) return false;
 
-    if (!isOwner(message)) {
-      console.log('DM say blocked (not owner):', message.author?.id);
+    const senderId = String(message.author?.id || '').replace(/\D/g, '');
+    if (senderId !== '716263664419602533') {
+      console.log('DM say blocked:', senderId, 'cfg:', JSON.stringify(config.ownerId));
       return true;
     }
 
