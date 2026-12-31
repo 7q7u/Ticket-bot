@@ -19,6 +19,8 @@ modules['config'] = (module) => {
     staffRoleId: '1586054395408154727',
     partnerReviewRoomId: '1586054535460421712',
     partnerPublishRoomId: '1586054591181496534',
+    closedTicketCategoryId: process.env.CLOSED_TICKET_CATEGORY_ID || '1588111938959839283',
+    idleCloseHours: Number(process.env.IDLE_CLOSE_HOURS || 8),
     ticketLogRoomName: 'ticket-log',
     timeZone: 'Asia/Qatar',
     groqModel: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
@@ -43,6 +45,9 @@ modules['utils'] = (module, require) => {
   const { PermissionsBitField } = require('discord.js');
   const config = require('./config');
 
+  const isAdmin = (member) =>
+    !!member && member.permissions.has(PermissionsBitField.Flags.Administrator);
+
   const isStaff = (member) =>
     !!member &&
     (member.permissions.has(PermissionsBitField.Flags.Administrator) ||
@@ -66,7 +71,7 @@ modules['utils'] = (module, require) => {
     }
   };
 
-  module.exports = { isStaff, isOwner, logRoom, getOwner, sendLongDM };
+  module.exports = { isAdmin, isStaff, isOwner, logRoom, getOwner, sendLongDM };
 };
 
 // ===== stats =====
@@ -100,12 +105,13 @@ modules['stats'] = (module) => {
 modules['ai'] = (module, require) => {
   const config = require('./config');
 
-  const SYSTEM = `أنت واحد من عيال سيرفر doha في التذاكر. تكلم خليجي قطري راكد، محترم، وبشوش بدون استعجال أو تكلف رسمي.
+  const SYSTEM = `أنت مسؤول التذاكر في سيرفر doha. أسلوبك رسمي، متزن، ويفهم السياق والردود، وعلى قد السؤال بالضبط.
 القواعد:
-- في التحية أو الأسئلة أو الكلام العادي: رحب بالعضو بهدوء واحترام (مثلاً: "هلا بك، سم وش عندك؟" أو "حياك الله، تفضل أمرني") ولا تستخدم كلمات مثل "خلصنا" أو "خلصني" أو "لا تلف وتدور" أو "وش بغيت".
-- إذا العضو سب أو قلل أدبه أو تحرش: لا ترد بالسب ولا تدخل هوشات؛ عطِه كلام ذهبي وحكمة مختصرة تبيّن إن السب ضعف وقلة قدر، واطلب منه يلتزم بالأدب أو يقفل التكت.
-ممنوع: "كيف أقدر أساعدك"، "تبي شي ثاني"، "نورت القيطع"، أو أي كلام مكسّر أو ادعاء عدم القدرة على رؤية صورة مرفقة.
-إذا أحد سألك أنت بوت؟ قل إيه. إذا عطاك رابط بارتنر أو طلب بارتنر، قل له حط الإعلان هنا وبنراجعه. لا تألف قوانين أو وعود.`;
+- رد على قدر السؤال فقط (سطر إلى سطرين)؛ لا تبرر، لا تشرح أسباب مطولة، ولا تسولف أو تفضفض.
+- في التحية أو الاستفسار العادي: رد رسمي واضح ومختصر يخدم سياق السؤال.
+- إذا العضو سب أو قلل أدبه: رد بحكمة رسمية قصيرة وحازمة تبيّن أن الإساءة مرفوضة ولا تغيّر من الموقف، واطلب الالتزام بالأدب أو إغلاق التكت.
+ممنوع: التبرير، الفضفضة، "طويل العمر"، "أنا أسمعك"، "خلصنا"، "خلصني"، "كيف أقدر أساعدك"، "تبي شي ثاني"، "نورت القيطع"، أو ادعاء عدم القدرة على رؤية صورة مرفقة.
+إذا سُئلت أنت بوت؟ قل إيه. إذا أُرسل طلب بارتنر: قل له يضع الإعلان هنا للمراجعة. لا تألف قوانين أو وعود.`;
 
   const cooldowns = new Map();
   let groqModels = [], groqAt = 0;
@@ -124,8 +130,10 @@ modules['ai'] = (module, require) => {
       .replace(/كيف أقدر أساعدك.*$/gim, '')
       .replace(/تبي شي ثاني\??/gi, '')
       .replace(/نورت القيطع/gi, 'حياك الله')
-      .replace(/(?:،\s*)?خلصني[،.!]?/g, '')
+      .replace(/(?:،\s*)?خلصن[يا][،.!]?/g, '')
       .replace(/لا تلف وتدور[،.!]?/g, '')
+      .replace(/طويل العمر/g, '')
+      .replace(/أنا أسمعك[،.!]?/g, '')
       .trim();
   }
 
@@ -158,7 +166,7 @@ modules['ai'] = (module, require) => {
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature: 0.5, ...extra }),
+        body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature: 0.3, ...extra }),
         signal: AbortSignal.timeout(timeout)
       });
       if (res.status === 429) {
@@ -175,7 +183,7 @@ modules['ai'] = (module, require) => {
       }
       const raw = (await res.json()).choices?.[0]?.message?.content || '';
       const text = cleanReply(raw);
-      if (text) return text.slice(0, 1200);
+      if (text) return text.slice(0, 450);
     } catch (e) {
       if (e?.name === 'TimeoutError' || e?.name === 'AbortError') setCool(slot, 45 * 1000);
       console.error(`AI (${slot}):`, e.message);
@@ -207,7 +215,6 @@ modules['ai'] = (module, require) => {
     const openRouterKeys = parseKeys('OPENROUTER_API_KEYS', 'OPENROUTER_API_KEY');
     const customKeys = parseKeys('OPENAI_COMPAT_KEYS', 'OPENAI_COMPAT_KEY');
 
-    // 1) Gemini
     const geminiModels = [
       process.env.GEMINI_MODEL,
       config.geminiModel,
@@ -225,7 +232,7 @@ modules['ai'] = (module, require) => {
           key,
           model,
           messages: visionMessages,
-          maxTokens: 700,
+          maxTokens: 220,
           timeout: images.length ? 16000 : 6500,
           extra: { reasoning_effort: 'low' }
         });
@@ -233,7 +240,6 @@ modules['ai'] = (module, require) => {
       }
     }
 
-    // 2) Groq (للنصوص)
     if (!images.length && groqKeys.length) {
       const models = await getGroqModels(groqKeys[0]);
       for (const key of groqKeys.slice(0, 2)) {
@@ -244,7 +250,7 @@ modules['ai'] = (module, require) => {
             key,
             model,
             messages: baseMessages,
-            maxTokens: 450,
+            maxTokens: 180,
             timeout: 8000
           });
           if (out) return out;
@@ -252,7 +258,6 @@ modules['ai'] = (module, require) => {
       }
     }
 
-    // 3) OpenRouter
     const orModels = (process.env.OPENROUTER_MODELS || process.env.OPENROUTER_MODEL || 'openrouter/free')
       .split(',')
       .map((s) => s.trim())
@@ -265,14 +270,13 @@ modules['ai'] = (module, require) => {
           key,
           model,
           messages: images.length ? visionMessages : baseMessages,
-          maxTokens: 600,
+          maxTokens: 220,
           timeout: 10000
         });
         if (out) return out;
       }
     }
 
-    // 4) مزود إضافي متوافق مع OpenAI
     if (process.env.OPENAI_COMPAT_URL && customKeys.length) {
       const model = process.env.OPENAI_COMPAT_MODEL || 'gpt-4o-mini';
       for (const key of customKeys.slice(0, 2)) {
@@ -282,7 +286,7 @@ modules['ai'] = (module, require) => {
           key,
           model,
           messages: baseMessages,
-          maxTokens: 500,
+          maxTokens: 200,
           timeout: 9000
         });
         if (out) return out;
@@ -302,7 +306,7 @@ modules['ai'] = (module, require) => {
       new Promise((resolve) => setTimeout(() => resolve(null), budgetMs))
     ]);
 
-    return result || 'الضغط عالي حالياً على كل المزودين، جرّب بعد شوي أو ناد الإدارة.';
+    return result || 'الضغط مرتفع حالياً، يرجى المحاولة لاحقاً أو انتظار الإدارة.';
   }
 
   module.exports = { askAI };
@@ -535,7 +539,14 @@ modules['partner'] = (module, require) => {
 
 // ===== tickets =====
 modules['tickets'] = (module, require) => {
-  const { ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder } = require('discord.js');
+  const {
+    ActionRowBuilder,
+    ButtonBuilder,
+    ButtonStyle,
+    AttachmentBuilder,
+    ChannelType,
+    PermissionsBitField: P
+  } = require('discord.js');
   const config = require('./config');
   const stats = require('./stats');
   const partner = require('./partner');
@@ -544,26 +555,114 @@ modules['tickets'] = (module, require) => {
 
   const tickets = new Map();
   const closingChannels = new Set();
+  const lastActivity = new Map();
 
-  const CLOSE = /^(مشكور|مشكورين|شكرا|شكراً|خلاص|لا شكرا|لا مشكور|يعطيك العافية|ما قصرت)[\s.!]*$/i;
-  const CLOSE_AND_DELETE =
-    /^(?:(?:قفل|اقفل|سكر|اسكر|صك|احذف|امسح)\s*(?:التكت|التذكرة|الروم|الشات)|close\s*ticket|delete\s*ticket)[\s.!]*$/i;
+  const CLOSE_FAST =
+    /^(?:(?:قفل|اقفل|سكر|اسكر|صك|اختم|أرشف|ارشيف)\s*(?:التكت|التذكرة|الروم|الشات|الموضوع)?|close(?:\s*ticket)?|archive(?:\s*ticket)?)$/i;
   const CALL = /ستاف|staff|استدعاء|[اأ]بي [اأ]داري|[اأ]بي ال[اإ]دار|نادي ال[اإ]دار|منشن ال[اإ]دار/i;
   const INVITE = /(discord\.gg|discord(app)?\.com\/invite)\/\S+/i;
   const ROUGH_CHECK =
     /(كس|يلعن|العن|ابوك|امك|قحبه|شرموط|كلب|حمار|تيس|زق|تفو|تافه|حيوان|انقلع|اذلف|فحل|بزر)/i;
 
-  async function closeDeleteAndLog(channel, user) {
+  function touchActivity(channelId, ts = Date.now()) {
+    lastActivity.set(channelId, ts);
+  }
+
+  async function isStaffCloseIntent(text, recentHistory = []) {
+    const clean = (text || '').trim();
+    if (!clean || clean.length > 180 || INVITE.test(clean)) return false;
+    if (CLOSE_FAST.test(clean)) return true;
+
+    if (/[؟?]$/.test(clean) && !/(قفل|سكر|صك|اختم|أرشف|ارشيف|close|archive)/i.test(clean)) {
+      return false;
+    }
+
+    const contextLines = recentHistory
+      .slice(-3)
+      .map((m) => `${m.role === 'assistant' ? 'البوت' : 'الرسالة'}: ${m.content}`)
+      .join('\n');
+
+    const intentPrompt = `أنت مصنف نوايا لإداري داخل تذكرة دعم.
+حدد فقط هل الرسالة الأخيرة تطلب إغلاق/أرشفة/إنهاء التذكرة (بأي لهجة عربية أو إنجليزية، مثل: "صكها"، "سكر الموضوع"، "خلاص كفى نسكرها"، "قفل التكت").
+أجب بكلمة واحدة فقط: YES أو NO.
+السياق:
+${contextLines || 'لا يوجد'}
+الرسالة الأخيرة: ${clean}`;
+
+    const verdict = await Promise.race([
+      askAI('تصنيف إغلاق', [{ role: 'user', content: intentPrompt }], [], intentPrompt).catch(() => ''),
+      new Promise((resolve) => setTimeout(() => resolve(''), 3500))
+    ]);
+
+    return /^\s*YES\b/i.test(verdict);
+  }
+
+  async function hideFromEveryoneExceptAdmins(channel) {
+    const guild = channel.guild;
+    await guild.members.fetch().catch(() => null);
+
+    const overwrites = [
+      {
+        id: guild.id,
+        deny: [P.ViewChannel, P.SendMessages]
+      },
+      {
+        id: channel.client.user.id,
+        allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles, P.ManageChannels]
+      }
+    ];
+
+    for (const [id, o] of channel.permissionOverwrites.cache) {
+      if (id === guild.id || id === channel.client.user.id) continue;
+      if (o.type === 0) {
+        const role = guild.roles.cache.get(id);
+        if (role && role.permissions.has(P.Administrator)) {
+          overwrites.push({
+            id,
+            allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles]
+          });
+        } else {
+          overwrites.push({
+            id,
+            deny: [P.ViewChannel, P.SendMessages]
+          });
+        }
+      } else if (o.type === 1) {
+        const member = guild.members.cache.get(id);
+        if (member && member.permissions.has(P.Administrator)) {
+          overwrites.push({
+            id,
+            allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles]
+          });
+        } else {
+          overwrites.push({
+            id,
+            deny: [P.ViewChannel, P.SendMessages]
+          });
+        }
+      }
+    }
+
+    for (const role of guild.roles.cache.values()) {
+      if (role.permissions.has(P.Administrator) && !overwrites.some((x) => x.id === role.id)) {
+        overwrites.push({
+          id: role.id,
+          allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles]
+        });
+      }
+    }
+
+    await channel.permissionOverwrites.set(overwrites).catch((e) => {
+      console.error('Archive overwrites:', e.message);
+    });
+  }
+
+  async function lockAndMoveToCategory(channel, actorTag, reasonText) {
     if (closingChannels.has(channel.id)) return;
     closingChannels.add(channel.id);
 
     try {
       const log = logRoom(channel.guild);
-      if (!log) {
-        await channel.send('⚠️ ما لقيت روم ticket-log، ما قدرت أحذف التذكرة.').catch(() => {});
-        return;
-      }
-
       const all = [];
       let before;
       while (all.length < 1000) {
@@ -581,21 +680,53 @@ modules['tickets'] = (module, require) => {
         })
         .join('\n');
 
-      await log.send({
-        content: `📄 تم إغلاق وحذف **${channel.name}** بواسطة ${user.tag} (${user.id})`,
-        files: [new AttachmentBuilder(Buffer.from(transcript || 'لا توجد رسائل'), { name: `${channel.name}.txt` })]
-      });
+      if (log) {
+        await log
+          .send({
+            content: `📄 تم إغلاق ونقل **${channel.name}** (${reasonText}) بواسطة ${actorTag}`,
+            files: [
+              new AttachmentBuilder(Buffer.from(transcript || 'لا توجد رسائل'), {
+                name: `${channel.name}.txt`
+              })
+            ]
+          })
+          .catch(() => {});
+      }
 
-      await channel.send('تم حفظ اللوق في ticket-log، بنقفل ونحذف التذكرة الحين.').catch(() => {});
-      setTimeout(() => {
-        channel.delete().catch((e) => console.error('Ticket close-delete:', e.message));
-      }, 2500);
+      const targetCategory = channel.guild.channels.cache.get(config.closedTicketCategoryId);
+      if (targetCategory && targetCategory.type === ChannelType.GuildCategory) {
+        await channel.setParent(targetCategory.id, { lockPermissions: false }).catch((e) => {
+          console.error('Move ticket category:', e.message);
+        });
+      }
+
+      await hideFromEveryoneExceptAdmins(channel);
+
+      await channel
+        .send({
+          content: `🔒 تم إغلاق التذكرة (${reasonText}) ونقلها إلى الكتقوري المخصص (مخفية عن الجميع باستثناء الإدارة العليا).`,
+          components: [
+            new ActionRowBuilder().addComponents(
+              new ButtonBuilder()
+                .setCustomId('reopen_ticket')
+                .setLabel('فتح التذكرة')
+                .setStyle(ButtonStyle.Success),
+              new ButtonBuilder()
+                .setCustomId('delete_ticket')
+                .setLabel('حذف التذكرة')
+                .setStyle(ButtonStyle.Danger)
+            )
+          ]
+        })
+        .catch(() => {});
     } finally {
       setTimeout(() => closingChannels.delete(channel.id), 10000).unref();
     }
   }
 
   async function onTicketMessage(message, imagesJob) {
+    touchActivity(message.channel.id, Date.now());
+
     const botId = message.client.user.id;
     const mentioned = message.mentions.users.has(botId);
     const text = message.content.replace(new RegExp(`<@!?${botId}>`, 'g'), '').trim();
@@ -603,19 +734,22 @@ modules['tickets'] = (module, require) => {
     tickets.set(message.channel.id, state);
 
     const staffSender = isStaff(message.member);
-    const ticketOwner = message.channel.topic === message.author.id;
 
-    if (CLOSE_AND_DELETE.test(text) && (staffSender || ticketOwner)) {
-      await closeDeleteAndLog(message.channel, message.author);
+    const fetched = await message.channel.messages.fetch({ limit: 50, before: message.id }).catch(() => new Map());
+    const history = [...fetched.values()]
+      .reverse()
+      .filter((m) => m.content && (m.author.id === botId || m.author.id === message.author.id))
+      .slice(-12)
+      .map((m) => ({ role: m.author.id === botId ? 'assistant' : 'user', content: m.content }));
+
+    if (staffSender && (await isStaffCloseIntent(text, history))) {
+      await lockAndMoveToCategory(message.channel, message.author.tag, 'طلب إغلاق إداري');
       return;
     }
 
-    const fetched = await message.channel.messages.fetch({ limit: 50, before: message.id }).catch(() => new Map());
     const humanPrev = [...fetched.values()].filter((m) => !m.author.bot);
-
     const activeHumans = new Set([message.author.id, ...humanPrev.slice(0, 12).map((m) => m.author.id)]);
     const twoOrMoreHumans = activeHumans.size >= 2;
-
     const lastOtherIdx = humanPrev.findIndex((m) => m.author.id !== message.author.id);
     const streakFromAuthor = 1 + (lastOtherIdx === -1 ? humanPrev.length : lastOtherIdx);
 
@@ -625,20 +759,9 @@ modules['tickets'] = (module, require) => {
     }
     if (mentioned) quiet = false;
 
-    if (CLOSE.test(text) && !quiet) {
-      return message.reply({
-        content: 'حياك الله، إذا خلصت اضغط الزر أو اكتب «قفل التكت».',
-        components: [
-          new ActionRowBuilder().addComponents(
-            new ButtonBuilder().setCustomId('close_ticket').setLabel('قفل التذكرة').setStyle(ButtonStyle.Secondary)
-          )
-        ]
-      });
-    }
-
     if (CALL.test(text) && !staffSender) {
       if (Date.now() - state.called < 5 * 60 * 1000) {
-        return message.reply('استدعيت الإدارة قبل شوي، انتظرهم.');
+        return message.reply('تم استدعاء الإدارة مسبقاً، يرجى الانتظار.');
       }
       const room = await message.client.channels.fetch(config.adminRoomId).catch(() => null);
       await room?.send({
@@ -646,7 +769,7 @@ modules['tickets'] = (module, require) => {
         allowedMentions: { roles: [config.staffRoleId] }
       });
       state.called = Date.now();
-      return message.reply('أبشر، استدعيت الإدارة.');
+      return message.reply('تم إبلاغ الإدارة.');
     }
 
     if (/بارتنر|بارتنرشيب|partner/i.test(text)) state.type = 'بارتنر';
@@ -660,31 +783,25 @@ modules['tickets'] = (module, require) => {
     if (state.type === 'بارتنر' && INVITE.test(text)) {
       await partner.submit(message, text);
       state.type = 'سبورت';
-      return message.reply('وصل إعلانك، أرسلته للمراجعة.');
+      return message.reply('تم إرسال الإعلان للمراجعة.');
     }
 
     if (quiet) return;
 
     await message.channel.sendTyping().catch(() => {});
-    const history = [...fetched.values()]
-      .reverse()
-      .filter((m) => m.content && (m.author.id === botId || m.author.id === message.author.id))
-      .slice(-12)
-      .map((m) => ({ role: m.author.id === botId ? 'assistant' : 'user', content: m.content }));
-
     const images = (await imagesJob)
       .slice(0, 3)
       .filter((i) => i.type !== 'image/gif' && i.buffer.length <= 4 * 1024 * 1024);
 
-    const promptText = text || (images.length ? 'وش في الصورة؟ حللها باختصار.' : 'هلا');
+    const promptText = text || (images.length ? 'لخّص محتوى الصورة بإيجاز.' : 'مرحباً');
     history.push({ role: 'user', content: promptText });
 
     if (ROUGH_CHECK.test(text) && !staffSender) {
       state.roasts++;
       const hint =
         state.roasts === 1
-          ? 'العضو سب أو قلل أدبه، رد عليه بكلام ذهبي وحكمة مختصرة تبيّن إن السب ضعف وقلة قدر، بدون سب ولا تحدي ولا هوشة.'
-          : `العضو كرر الغلط (${state.roasts} مرات)، ذكّره بهيبة المكان وأن السب ما يرفع أحد، وقل له يلتزم بالأدب أو يقفل التكت.`;
+          ? 'العضو أساء بالألفاظ؛ رد بحكمة رسمية مختصرة تبيّن أن السب مرفوض ولا يغيّر الموقف، دون تبرير أو جدال.'
+          : `تكرار الإساءة (${state.roasts})؛ ذكّره بقواعد السيرفر بحزم رسمي واطلب الالتزام بالأدب أو إغلاق التكت.`;
       history.push({ role: 'system', content: hint });
     }
 
@@ -692,15 +809,60 @@ modules['tickets'] = (module, require) => {
     await message.reply(answer);
   }
 
-  module.exports = { onTicketMessage };
+  function scheduleIdleClose(client) {
+    const idleMs = config.idleCloseHours * 60 * 60 * 1000;
+    setInterval(async () => {
+      const now = Date.now();
+      for (const guild of client.guilds.cache.values()) {
+        const ticketChannels = guild.channels.cache.filter(
+          (c) =>
+            c.type === ChannelType.GuildText &&
+            c.name?.startsWith('ticket-') &&
+            c.parentId !== config.closedTicketCategoryId &&
+            !closingChannels.has(c.id)
+        );
+
+        for (const channel of ticketChannels.values()) {
+          let lastTs = lastActivity.get(channel.id);
+          if (!lastTs) {
+            const latest = await channel.messages.fetch({ limit: 1 }).catch(() => null);
+            const msg = latest?.first();
+            lastTs = msg ? msg.createdTimestamp : channel.createdTimestamp || now;
+            lastActivity.set(channel.id, lastTs);
+          }
+          if (now - lastTs >= idleMs) {
+            await lockAndMoveToCategory(channel, client.user.tag, `خمول ${config.idleCloseHours} ساعات`);
+          }
+        }
+      }
+    }, 10 * 60 * 1000).unref();
+  }
+
+  module.exports = { onTicketMessage, lockAndMoveToCategory, touchActivity, scheduleIdleClose };
 };
 
-// ===== dmSay (إرسال للرومات من الخاص للأونر فقط) =====
+// ===== dmSay (إرسال للرومات من الخاص للأونر فقط مع المرفقات) =====
 modules['dmSay'] = (module, require) => {
   const { AttachmentBuilder } = require('discord.js');
   const config = require('./config');
 
   const CMD = /^(?:-(?:قول|قل|say)|!(?:قول|قل|say))\s+(?:<#(\d{15,22})>|(?:https?:\/\/(?:ptb\.|canary\.)?discord\.com\/channels\/\d+\/)?(\d{15,22}))(?:\s+([\s\S]+))?$/i;
+
+  async function buildFiles(attachments) {
+    const out = [];
+    for (const a of attachments.values()) {
+      const name = a.name || 'attachment';
+      try {
+        const res = await fetch(a.url, { signal: AbortSignal.timeout(10000) });
+        if (!res.ok) throw new Error(String(res.status));
+        const buf = Buffer.from(await res.arrayBuffer());
+        out.push(new AttachmentBuilder(buf, { name }));
+      } catch {
+        out.push(new AttachmentBuilder(a.url, { name }));
+      }
+    }
+    return out;
+  }
 
   async function onDM(message) {
     if (message.guild || message.author?.bot) return false;
@@ -716,10 +878,10 @@ modules['dmSay'] = (module, require) => {
 
     const channelId = match[1] || match[2];
     const body = (match[3] || '').trim();
-    const files = [...message.attachments.values()].map((a) => new AttachmentBuilder(a.url, { name: a.name }));
+    const files = await buildFiles(message.attachments);
 
     if (!body && !files.length) {
-      await message.reply('اكتب: `-قول <آيدي_الروم> <الكلام>`').catch(() => {});
+      await message.reply('اكتب: `-قول <آيدي_الروم> <الكلام>` أو أرفق صورة.').catch(() => {});
       return true;
     }
 
@@ -937,11 +1099,11 @@ modules['commands'] = (module, require) => {
     ButtonBuilder,
     ButtonStyle,
     ChannelType,
-    PermissionFlagsBits: P,
-    AttachmentBuilder
+    PermissionFlagsBits: P
   } = require('discord.js');
   const config = require('./config');
-  const { isStaff, logRoom } = require('./utils');
+  const { isAdmin, isStaff } = require('./utils');
+  const { lockAndMoveToCategory, touchActivity } = require('./tickets');
 
   const TEXTS = {
     '-pr': `**                              [  𝐃𝐨𝐡𝐚  ](https://discord.gg/doh) **        
@@ -981,45 +1143,17 @@ _ _ ⠀ ⠀⁀➴   luxurious
   const row = (...buttons) => new ActionRowBuilder().addComponents(...buttons);
   const isTicket = (channel) => channel.name?.startsWith('ticket-');
 
-  async function setOpen(channel, open) {
-    for (const [id, o] of channel.permissionOverwrites.cache) {
-      if (o.type === 1 && id !== channel.client.user.id) {
-        await channel.permissionOverwrites.edit(id, { ViewChannel: open, SendMessages: open });
-      }
+  async function reopenChannel(channel, guild) {
+    const ownerId = channel.topic;
+    const overwrites = [
+      { id: guild.id, deny: [P.ViewChannel] },
+      { id: channel.client.user.id, allow: [...ACCESS, P.ManageChannels] },
+      { id: config.staffRoleId, allow: ACCESS }
+    ];
+    if (ownerId && /^\d{15,22}$/.test(ownerId)) {
+      overwrites.push({ id: ownerId, allow: ACCESS });
     }
-  }
-
-  const closedPanel = (user) => ({
-    content: `🔒 تم قفل التذكرة بواسطة ${user.tag}.`,
-    components: [
-      row(
-        button('reopen_ticket', 'فتح التذكرة', ButtonStyle.Success),
-        button('delete_ticket', 'حذف نهائياً', ButtonStyle.Danger)
-      )
-    ]
-  });
-
-  async function remove(channel, user) {
-    const log = logRoom(channel.guild);
-    if (!log) return channel.send('⚠️ ما لقيت روم ticket-log، ما حذفت التذكرة.');
-    const all = [];
-    let before;
-    while (all.length < 1000) {
-      const batch = await channel.messages.fetch({ limit: 100, before }).catch(() => null);
-      if (!batch?.size) break;
-      all.push(...batch.values());
-      before = batch.last().id;
-    }
-    const text = all
-      .reverse()
-      .map((m) => `${m.author.tag}: ${m.content} ${[...m.attachments.values()].map((a) => a.url).join(' ')}`)
-      .join('\n');
-    await log.send({
-      content: `📄 تم حذف **${channel.name}** بواسطة ${user.tag}`,
-      files: [new AttachmentBuilder(Buffer.from(text), { name: `${channel.name}.txt` })]
-    });
-    await channel.send('تم حفظ السجل، بنحذف التذكرة.');
-    setTimeout(() => channel.delete().catch((e) => console.error('Delete:', e.message)), 2500);
+    await channel.permissionOverwrites.set(overwrites).catch(() => {});
   }
 
   async function onCommand(message) {
@@ -1049,11 +1183,8 @@ _ _ ⠀ ⠀⁀➴   luxurious
         ReadMessageHistory: true
       });
       await message.react('✅');
-    } else if (cmd === '-close' && isTicket(channel)) {
-      await setOpen(channel, false);
-      await channel.send(closedPanel(message.author));
-    } else if (cmd === '-delete' && isTicket(channel)) {
-      await remove(channel, message.author);
+    } else if ((cmd === '-close' || cmd === '-delete') && isTicket(channel)) {
+      await lockAndMoveToCategory(channel, message.author.tag, 'أمر إداري');
     } else {
       return false;
     }
@@ -1075,34 +1206,32 @@ _ _ ⠀ ⠀⁀➴   luxurious
         permissionOverwrites: [
           { id: guild.id, deny: [P.ViewChannel] },
           { id: user.id, allow: ACCESS },
-          { id: i.client.user.id, allow: ACCESS },
+          { id: i.client.user.id, allow: [...ACCESS, P.ManageChannels] },
           { id: config.staffRoleId, allow: ACCESS }
         ]
       });
+      touchActivity(ticket.id, Date.now());
       await ticket.send({
         content: `حياك الله <@${user.id}>، اكتب اللي في خاطرك.`,
-        components: [row(button('close_ticket', 'قفل التذكرة', ButtonStyle.Secondary))],
         allowedMentions: { users: [user.id] }
       });
       return i.editReply(`تم فتح تذكرتك: ${ticket}`);
     }
 
-    if (!['close_ticket', 'reopen_ticket', 'delete_ticket'].includes(id) || !isTicket(channel)) return;
-    const staff = isStaff(i.member);
-    if (!staff && !(id === 'close_ticket' && channel.topic === user.id)) {
-      return i.reply({ content: 'ما عندك صلاحية.', ephemeral: true });
+    if (!['reopen_ticket', 'delete_ticket'].includes(id) || !isTicket(channel)) return;
+
+    if (!isAdmin(i.member)) {
+      return i.reply({ content: 'هذا الإجراء مخصص للـ Administrator فقط.', ephemeral: true });
     }
+
     await i.deferReply();
-    if (id === 'close_ticket') {
-      await setOpen(channel, false);
-      return i.editReply(closedPanel(user));
-    }
     if (id === 'reopen_ticket') {
-      await setOpen(channel, true);
-      return i.editReply('🔓 تمت إعادة فتح التذكرة.');
+      await reopenChannel(channel, guild);
+      touchActivity(channel.id, Date.now());
+      return i.editReply(`🔓 تمت إعادة فتح التذكرة بواسطة ${user.tag}.`);
     }
-    await i.editReply('📄 جاري حفظ السجل...');
-    await remove(channel, user);
+    await i.editReply('🗑️ جاري حذف التذكرة...');
+    setTimeout(() => channel.delete().catch((e) => console.error('Delete ticket:', e.message)), 1500);
   }
 
   module.exports = { onCommand, onButton };
@@ -1114,7 +1243,7 @@ _ _ ⠀ ⠀⁀➴   luxurious
   const config = require('./config');
   const images = require('./images');
   const partner = require('./partner');
-  const { onTicketMessage } = require('./tickets');
+  const { onTicketMessage, scheduleIdleClose, touchActivity } = require('./tickets');
   const { onDM } = require('./dmSay');
   const { onCommand, onButton } = require('./commands');
   const { count, recordMessage, sendFullOwnerReport, schedule } = require('./report');
@@ -1146,6 +1275,7 @@ _ _ ⠀ ⠀⁀➴   luxurious
       if (!message.member) return;
       count(message.channel.id);
       recordMessage(message);
+      if (message.channel.name?.startsWith('ticket-')) touchActivity(message.channel.id, Date.now());
       const job = images.cacheImages(message);
 
       if (message.content.trim() === '-555') {
@@ -1188,6 +1318,7 @@ _ _ ⠀ ⠀⁀➴   luxurious
     clearTimeout(watchdog);
     console.log(`✅ شغال باسم ${client.user.tag}`);
     schedule(client);
+    scheduleIdleClose(client);
   };
 
   client.once('clientReady', onReady);
