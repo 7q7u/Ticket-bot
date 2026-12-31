@@ -690,7 +690,7 @@ ${contextLines || 'لا يوجد'}
               })
             ]
           })
-          .catch(() => {});
+          .catch((e) => console.error('Ticket log error:', e.message));
       }
 
       const targetCategory = channel.guild.channels.cache.get(config.closedTicketCategoryId);
@@ -700,7 +700,11 @@ ${contextLines || 'لا يوجد'}
         });
       }
 
-      await hideFromEveryoneExceptAdmins(channel);
+      try {
+        await hideFromEveryoneExceptAdmins(channel);
+      } catch (e) {
+        console.error('Hide ticket error:', e.message);
+      }
 
       await channel
         .send({
@@ -718,7 +722,7 @@ ${contextLines || 'لا يوجد'}
             )
           ]
         })
-        .catch(() => {});
+        .catch((e) => console.error('Archive panel send error:', e.message));
     } finally {
       setTimeout(() => closingChannels.delete(channel.id), 10000).unref();
     }
