@@ -547,6 +547,7 @@ modules['partner'] = (module, require) => {
 
 // ===== tickets =====
 modules['tickets'] = (module, require) => {
+  const fs = require('fs');
   const {
     ActionRowBuilder,
     ButtonBuilder,
@@ -561,9 +562,36 @@ modules['tickets'] = (module, require) => {
   const { askAI } = require('./ai');
   const { isStaff, logRoom } = require('./utils');
 
+  const STATE_FILE = 'ticket-ai-state.json';
+  const mutedTickets = new Set();
   const tickets = new Map();
   const closingChannels = new Set();
   const lastActivity = new Map();
+
+  try {
+    const saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    if (Array.isArray(saved?.muted)) {
+      for (const id of saved.muted) mutedTickets.add(id);
+    }
+  } catch {}
+
+  function saveMutedState() {
+    try {
+      fs.writeFileSync(STATE_FILE, JSON.stringify({ muted: [...mutedTickets] }));
+    } catch (e) {
+      console.error('Ticket AI state:', e.message);
+    }
+  }
+
+  function setTicketAIMuted(channelId, muted) {
+    if (muted) mutedTickets.add(channelId);
+    else mutedTickets.delete(channelId);
+    saveMutedState();
+  }
+
+  function isTicketAIMuted(channelId) {
+    return mutedTickets.has(channelId);
+  }
 
   const CLOSE_FAST =
     /^(?:(?:قفل|اقفل|سكر|اسكر|صك|اختم|أرشف|ارشيف)\s*(?:التكت|التذكرة|الروم|الشات|الموضوع)?|close(?:\s*ticket)?|archive(?:\s*ticket)?)$/i;
@@ -798,6 +826,9 @@ ${contextLines || 'لا يوجد'}
       return message.reply('تم إرسال الإعلان للمراجعة.');
     }
 
+    // إذا إداري أخذ التكت بـ -take يسكت البوت تماماً حتى يُكتب /ai
+    if (isTicketAIMuted(message.channel.id)) return;
+
     if (quiet) return;
 
     await message.channel.sendTyping().catch(() => {});
@@ -850,7 +881,14 @@ ${contextLines || 'لا يوجد'}
     }, 10 * 60 * 1000).unref();
   }
 
-  module.exports = { onTicketMessage, lockAndMoveToCategory, touchActivity, scheduleIdleClose };
+  module.exports = {
+    onTicketMessage,
+    lockAndMoveToCategory,
+    touchActivity,
+    scheduleIdleClose,
+    setTicketAIMuted,
+    isTicketAIMuted
+  };
 };
 
 // ===== dmSay (إرسال للرومات من الخاص للأونر فقط مع المرفقات) =====
@@ -1115,7 +1153,7 @@ modules['commands'] = (module, require) => {
   } = require('discord.js');
   const config = require('./config');
   const { isAdmin, isStaff } = require('./utils');
-  const { lockAndMoveToCategory, touchActivity } = require('./tickets');
+  const { lockAndMoveToCategory, touchActivity, setTicketAIMuted } = require('./tickets');
 
   const TEXTS = {
     '-pr': `**                              [  𝐃𝐨𝐡𝐚  ](https://discord.gg/doh) **        
@@ -1174,7 +1212,13 @@ _ _ ⠀ ⠀⁀➴   luxurious
     const cmd = text.toLowerCase();
     const { channel } = message;
 
-    if (TEXTS[cmd]) {
+    if (cmd === '-take' && isTicket(channel)) {
+      setTicketAIMuted(channel.id, true);
+      await message.react('✅').catch(() => {});
+    } else if ((cmd === '/ai' || cmd === '-ai') && isTicket(channel)) {
+      setTicketAIMuted(channel.id, false);
+      await message.react('✅').catch(() => {});
+    } else if (TEXTS[cmd]) {
       await channel.send({
         content: TEXTS[cmd],
         allowedMentions: { parse: cmd === '-pr' ? ['everyone'] : [] }
