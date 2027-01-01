@@ -635,12 +635,20 @@ ${contextLines || 'لا يوجد'}
 
   async function hideFromEveryoneExceptAdmins(channel) {
     const guild = channel.guild;
+    await guild.roles.fetch().catch(() => null);
     await guild.members.fetch().catch(() => null);
+
+    // إزالة كل الصلاحيات المخصصة القديمة أولاً حتى لا يبقى لأي عضو أو رتبة إدارية صلاحية رؤية
+    const existingIds = [...channel.permissionOverwrites.cache.keys()];
+    for (const id of existingIds) {
+      if (id === guild.id) continue;
+      await channel.permissionOverwrites.delete(id).catch(() => {});
+    }
 
     const overwrites = [
       {
         id: guild.id,
-        deny: [P.ViewChannel, P.SendMessages]
+        deny: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory]
       },
       {
         id: channel.client.user.id,
@@ -648,41 +656,23 @@ ${contextLines || 'لا يوجد'}
       }
     ];
 
-    for (const [id, o] of channel.permissionOverwrites.cache) {
-      if (id === guild.id || id === channel.client.user.id) continue;
-      if (o.type === 0) {
-        const role = guild.roles.cache.get(id);
-        if (role && role.permissions.has(P.Administrator)) {
-          overwrites.push({
-            id,
-            allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles]
-          });
-        } else {
-          overwrites.push({
-            id,
-            deny: [P.ViewChannel, P.SendMessages]
-          });
-        }
-      } else if (o.type === 1) {
-        const member = guild.members.cache.get(id);
-        if (member && member.permissions.has(P.Administrator)) {
-          overwrites.push({
-            id,
-            allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles]
-          });
-        } else {
-          overwrites.push({
-            id,
-            deny: [P.ViewChannel, P.SendMessages]
-          });
-        }
+    // السماح فقط للرتب التي تملك Administrator صريح
+    for (const role of guild.roles.cache.values()) {
+      if (role.id === guild.id) continue;
+      if (role.permissions.has(P.Administrator)) {
+        overwrites.push({
+          id: role.id,
+          allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles]
+        });
       }
     }
 
-    for (const role of guild.roles.cache.values()) {
-      if (role.permissions.has(P.Administrator) && !overwrites.some((x) => x.id === role.id)) {
+    // السماح فقط للأعضاء الذين يملكون Administrator صريح
+    for (const member of guild.members.cache.values()) {
+      if (member.user.bot) continue;
+      if (member.permissions.has(P.Administrator)) {
         overwrites.push({
-          id: role.id,
+          id: member.id,
           allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles]
         });
       }
@@ -744,7 +734,7 @@ ${contextLines || 'لا يوجد'}
 
       await channel
         .send({
-          content: `🔒 تم إغلاق التذكرة (${reasonText}) ونقلها إلى الكتقوري المخصص (مخفية عن الجميع باستثناء الإدارة العليا).`,
+          content: `🔒 تم إغلاق التذكرة (${reasonText}) ونقلها إلى الكتقوري المخصص (مخفية عن الجميع باستثناء Administrator).`,
           components: [
             new ActionRowBuilder().addComponents(
               new ButtonBuilder()
