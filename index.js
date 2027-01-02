@@ -1367,7 +1367,6 @@ _ _ ⠀ ⠀⁀➴   luxurious
   };
 
   client.once('clientReady', onReady);
-  client.once('ready', onReady);
 
   require('./web')(client);
   process.on('unhandledRejection', (e) => console.error(e));
