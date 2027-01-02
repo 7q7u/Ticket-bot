@@ -1,5 +1,7 @@
-// بوت doha - ملف واحد نهائي مطوّر (index.js)
-const modules = {}, loaded = {};
+// بوت doha - ملف واحد نهائي منقّح (index.js)
+const modules = Object.create(null);
+const loaded = Object.create(null);
+
 function load(name) {
   if (!name.startsWith('.')) return require(name);
   const key = name.split('/').pop();
@@ -13,19 +15,7 @@ function load(name) {
 
 // ===== config =====
 modules['config'] = (module) => {
-  module.exports = {
-    ownerId: process.env.OWNER_ID || '716263664419602533',
-    adminRoomId: '1586054550601732290',
-    staffRoleId: '1586054395408154727',
-    partnerReviewRoomId: '1586054535460421712',
-    partnerPublishRoomId: '1586054591181496534',
-    closedTicketCategoryId: process.env.CLOSED_TICKET_CATEGORY_ID || '1588111938959839283',
-    idleCloseHours: Number(process.env.IDLE_CLOSE_HOURS || 8),
-    ticketLogRoomName: 'ticket-log',
-    timeZone: 'Asia/Qatar',
-    groqModel: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
-    geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
-    ourPartnerText: process.env.OUR_PARTNER_TEXT || `**                              [  𝐃𝐨𝐡𝐚  ](https://discord.gg/doh) **        
+  const defaultPartnerText = `**                              [  𝐃𝐨𝐡𝐚  ](https://discord.gg/doh) **        
 
 -# _ _      ⠀ ⠀ . ⠀   fragrant .      diffuse.
   
@@ -36,7 +26,21 @@ _ _ ⠀ ⠀⁀➴   luxurious
                               visit us  
 
 
-||@everyone ||`
+||@everyone ||`;
+
+  module.exports = {
+    ownerId: String(process.env.OWNER_ID || '716263664419602533').replace(/\D/g, ''),
+    adminRoomId: process.env.ADMIN_ROOM_ID || '1586054550601732290',
+    staffRoleId: process.env.STAFF_ROLE_ID || '1586054395408154727',
+    partnerReviewRoomId: process.env.PARTNER_REVIEW_ROOM_ID || '1586054535460421712',
+    partnerPublishRoomId: process.env.PARTNER_PUBLISH_ROOM_ID || '1586054591181496534',
+    closedTicketCategoryId: process.env.CLOSED_TICKET_CATEGORY_ID || '1588111938959839283',
+    idleCloseHours: Number(process.env.IDLE_CLOSE_HOURS || 8),
+    ticketLogRoomName: process.env.TICKET_LOG_ROOM_NAME || 'ticket-log',
+    timeZone: process.env.TIME_ZONE || 'Asia/Qatar',
+    groqModel: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+    geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    ourPartnerText: process.env.OUR_PARTNER_TEXT || defaultPartnerText
   };
 };
 
@@ -44,6 +48,8 @@ _ _ ⠀ ⠀⁀➴   luxurious
 modules['utils'] = (module, require) => {
   const { PermissionsBitField } = require('discord.js');
   const config = require('./config');
+
+  const digits = (v) => String(v || '').replace(/\D/g, '');
 
   const isAdmin = (member) =>
     !!member && member.permissions.has(PermissionsBitField.Flags.Administrator);
@@ -54,15 +60,15 @@ modules['utils'] = (module, require) => {
       member.roles.cache.has(config.staffRoleId));
 
   const isOwner = (userOrMember) => {
-    const id = userOrMember?.id || userOrMember?.user?.id || userOrMember?.author?.id;
-    return !!id && String(id).replace(/\D/g, '') === '716263664419602533';
+    const id = digits(userOrMember?.id || userOrMember?.user?.id || userOrMember?.author?.id);
+    return !!id && id === config.ownerId;
   };
 
   const logRoom = (guild) =>
     guild?.channels.cache.find((c) => c.name === config.ticketLogRoomName && c.isTextBased());
 
   const getOwner = async (client) =>
-    client.users.fetch('716263664419602533').catch(() => null);
+    client.users.fetch(config.ownerId).catch(() => null);
 
   const sendLongDM = async (owner, text) => {
     const limit = 1900;
@@ -71,7 +77,7 @@ modules['utils'] = (module, require) => {
     }
   };
 
-  module.exports = { isAdmin, isStaff, isOwner, logRoom, getOwner, sendLongDM };
+  module.exports = { digits, isAdmin, isStaff, isOwner, logRoom, getOwner, sendLongDM };
 };
 
 // ===== stats =====
@@ -85,6 +91,7 @@ modules['stats'] = (module) => {
     partnersRejected: 0,
     deletedImagesLogged: 0
   };
+
   try {
     Object.assign(stats, JSON.parse(fs.readFileSync(FILE, 'utf8')));
   } catch {}
@@ -101,7 +108,7 @@ modules['stats'] = (module) => {
   module.exports = { stats, add };
 };
 
-// ===== ai (دعم عدد غير محدود من المشغلين + بدون تعليق + كاش) =====
+// ===== ai =====
 modules['ai'] = (module, require) => {
   const config = require('./config');
 
@@ -110,7 +117,7 @@ modules['ai'] = (module, require) => {
 - رد على قدر السؤال فقط (سطر إلى سطرين)؛ لا تبرر، لا تشرح أسباب مطولة، ولا تسولف أو تفضفض.
 - في التحية أو الاستفسار العادي: رد رسمي واضح ومختصر يخدم سياق السؤال.
 - إذا العضو سب أو قلل أدبه: رد بحكمة رسمية قصيرة وحازمة تبيّن أن الإساءة مرفوضة ولا تغيّر من الموقف، واطلب الالتزام بالأدب أو إغلاق التكت.
-ممنوع: التبرير، الفضفضة، "طويل العمر"، "أنا أسمعك"، "خلصنا"، "خلصني"، "كيف أقدر أساعدك"، "تبي شي ثاني"، "نورت القيطع"، أو ادعاء عدم القدرة على رؤية صورة مرفقة.
+ممنوع: التبرير، الفضفضة، "طويل العمر"، "أنا أسمعك"، "خلصنا"، "خلصني"، "كيف أقدر أساعدك"، "كيف يمكنني مساعدتك"، "تبي شي ثاني"، "نورت القيطع"، أو ادعاء عدم القدرة على رؤية صورة مرفقة.
 إذا سُئلت أنت بوت؟ قل إيه. إذا أُرسل طلب بارتنر: قل له يضع الإعلان هنا للمراجعة. لا تألف قوانين أو وعود.`;
 
   const cooldowns = new Map();
@@ -128,7 +135,7 @@ modules['ai'] = (module, require) => {
   function cleanReply(text) {
     return text
       .replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
-      .replace(/كيف أقدر أساعدك.*$/gim, '')
+      .replace(/(?:كيف أقدر أساعدك|كيف يمكنني مساعدتك).*$/gim, '')
       .replace(/تبي شي ثاني\??/gi, '')
       .replace(/نورت القيطع/gi, 'حياك الله')
       .replace(/(?:،\s*)?خلصن[يا][،.!]?/g, '')
@@ -164,7 +171,7 @@ modules['ai'] = (module, require) => {
     }
 
     const geminiKeys = parseKeys('GEMINI_API_KEYS', 'GEMINI_API_KEY');
-    const geminiModels = [process.env.GEMINI_MODEL, config.geminiModel, 'gemini-2.5-flash', 'gemini-3.5-flash-lite']
+    const geminiModels = [process.env.GEMINI_MODEL, config.geminiModel, 'gemini-2.5-flash']
       .map((m) => (m || '').replace(/^models\//, '').trim())
       .filter((v, i, a) => v && a.indexOf(v) === i);
     for (const key of geminiKeys) {
@@ -231,20 +238,27 @@ modules['ai'] = (module, require) => {
       const res = await fetch(p.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p.key}` },
-        body: JSON.stringify({ model: p.model, messages, max_tokens: maxTokens, temperature: 0.3, ...(p.extra || {}) }),
+        body: JSON.stringify({
+          model: p.model,
+          messages,
+          max_tokens: maxTokens,
+          temperature: 0.2,
+          ...(p.extra || {})
+        }),
         signal: AbortSignal.timeout(timeout)
       });
+
       if (res.status === 429) {
-        setCool(slot, 20 * 60 * 1000);
-        throw new Error('429 rate limit (cooling 20m)');
+        setCool(slot, 3 * 60 * 1000);
+        throw new Error('429 rate limit (cooling 3m)');
       }
       if (res.status === 503 || res.status >= 500) {
-        setCool(slot, 2 * 60 * 1000);
-        throw new Error(`${res.status} busy (cooling 2m)`);
+        setCool(slot, 60 * 1000);
+        throw new Error(`${res.status} busy (cooling 1m)`);
       }
       if (res.status === 401 || res.status === 403 || res.status === 404) {
-        setCool(slot, 60 * 60 * 1000);
-        throw new Error(`${res.status} auth/model (cooling 1h)`);
+        setCool(slot, 30 * 60 * 1000);
+        throw new Error(`${res.status} auth/model (cooling 30m)`);
       }
       if (!res.ok) throw new Error(`${res.status}`);
 
@@ -252,7 +266,7 @@ modules['ai'] = (module, require) => {
       const text = cleanReply(raw);
       if (text) return text.slice(0, 450);
     } catch (e) {
-      if (e?.name === 'TimeoutError' || e?.name === 'AbortError') setCool(slot, 60 * 1000);
+      if (e?.name === 'TimeoutError' || e?.name === 'AbortError') setCool(slot, 30 * 1000);
       console.error(`AI (${slot}):`, e.message);
     }
     return null;
@@ -280,9 +294,9 @@ modules['ai'] = (module, require) => {
     const providers = buildProviders(images.length > 0);
     for (const p of providers) {
       const remaining = deadline - Date.now();
-      if (remaining < 1200) break;
-      const perTryTimeout = Math.min(images.length ? 8000 : 4500, remaining);
-      const out = await callProvider(p, images.length ? visionMessages : baseMessages, 180, perTryTimeout);
+      if (remaining < 1500) break;
+      const perTryTimeout = Math.min(images.length ? 9000 : 5500, remaining);
+      const out = await callProvider(p, images.length ? visionMessages : baseMessages, 220, perTryTimeout);
       if (out) return out;
     }
     return null;
@@ -298,7 +312,7 @@ modules['ai'] = (module, require) => {
       if (hit && hit.exp > Date.now()) return hit.text;
     }
 
-    const budgetMs = images.length ? 18000 : 10000;
+    const budgetMs = images.length ? 20000 : 12000;
     const deadline = Date.now() + budgetMs;
 
     const result = await Promise.race([
@@ -448,7 +462,9 @@ modules['partner'] = (module, require) => {
     let n = 0;
     for (const u of users?.values() || []) {
       if (u.bot) continue;
-      const member = await message.guild.members.fetch(u.id).catch(() => null);
+      const member =
+        message.guild.members.cache.get(u.id) ||
+        (await message.guild.members.fetch(u.id).catch(() => null));
       if (isStaff(member)) n++;
     }
     return n;
@@ -533,7 +549,9 @@ modules['partner'] = (module, require) => {
     const message = await reaction.message.fetch().catch(() => null);
     if (!message || message.author.id !== message.client.user.id) return;
     if (!message.embeds[0]?.footer?.text?.startsWith('pending:')) return;
-    const member = await message.guild.members.fetch(user.id).catch(() => null);
+    const member =
+      message.guild.members.cache.get(user.id) ||
+      (await message.guild.members.fetch(user.id).catch(() => null));
     if (!isStaff(member)) return;
     busy.add(id);
     setTimeout(
@@ -716,11 +734,7 @@ ${contextLines || 'لا يوجد'}
         });
       }
 
-      try {
-        await hideFromEveryoneExceptAdmins(channel);
-      } catch (e) {
-        console.error('Hide ticket error:', e.message);
-      }
+      await hideFromEveryoneExceptAdmins(channel);
 
       await channel
         .send({
@@ -869,12 +883,14 @@ ${contextLines || 'لا يوجد'}
   };
 };
 
-// ===== dmSay (إرسال للرومات من الخاص للأونر فقط مع المرفقات) =====
+// ===== dmSay =====
 modules['dmSay'] = (module, require) => {
   const { AttachmentBuilder } = require('discord.js');
   const config = require('./config');
+  const { digits } = require('./utils');
 
-  const CMD = /^(?:-(?:قول|قل|say)|!(?:قول|قل|say))\s+(?:<#(\d{15,22})>|(?:https?:\/\/(?:ptb\.|canary\.)?discord\.com\/channels\/\d+\/)?(\d{15,22}))(?:\s+([\s\S]+))?$/i;
+  const CMD =
+    /^(?:-(?:قول|قل|say)|!(?:قول|قل|say))\s+(?:<#(\d{15,22})>|(?:https?:\/\/(?:ptb\.|canary\.)?discord\.com\/channels\/\d+\/)?(\d{15,22}))(?:\s+([\s\S]+))?$/i;
 
   async function buildFiles(attachments) {
     const out = [];
@@ -898,9 +914,9 @@ modules['dmSay'] = (module, require) => {
     const match = raw.match(CMD);
     if (!match) return false;
 
-    const senderId = String(message.author?.id || '').replace(/\D/g, '');
-    if (senderId !== '716263664419602533') {
-      console.log('DM say blocked:', senderId, 'cfg:', JSON.stringify(config.ownerId));
+    const senderId = digits(message.author?.id);
+    if (senderId !== config.ownerId) {
+      console.log('DM say blocked:', senderId);
       return true;
     }
 
@@ -919,7 +935,6 @@ modules['dmSay'] = (module, require) => {
     });
 
     if (!channel || !channel.isTextBased() || channel.isDMBased()) {
-      console.log('DM say invalid channel:', channelId);
       await message.reply('❌ ما لقيت روم نصي بهذا الآيدي أو البوت ما يشوفه.').catch(() => {});
       return true;
     }
@@ -930,7 +945,6 @@ modules['dmSay'] = (module, require) => {
         files,
         allowedMentions: { parse: [] }
       });
-      console.log('DM say sent ->', channel.id);
       await message.reply(`✅ تم الإرسال إلى <#${channel.id}>.`).catch(() => {});
     } catch (e) {
       console.error('DM say send err:', e.message);
@@ -1130,22 +1144,11 @@ modules['commands'] = (module, require) => {
     PermissionFlagsBits: P
   } = require('discord.js');
   const config = require('./config');
-  const { isAdmin, isStaff } = require('./utils');
+  const { digits, isAdmin, isStaff } = require('./utils');
   const { lockAndMoveToCategory, touchActivity, setTicketAIMuted } = require('./tickets');
 
   const TEXTS = {
-    '-pr': `**                              [  𝐃𝐨𝐡𝐚  ](https://discord.gg/doh) **        
-
--# _ _      ⠀ ⠀ . ⠀   fragrant .      diffuse.
-  
-_ _ ⠀ ⠀⁀➴   luxurious 
-.𖥔 ݁ ˖ ✦ ‧₊˚ ⋅      .𖥔 ݁ ˖ ✦‧₊˚‧₊˚ ⋅    .𖥔 ݁  ✦ ‧₊˚ ⋅
-                             ⁀➴  elegant 
-⠀ִֶָ. ..𓂃 ࣪ ִֶָ🪽་༘࿐..𓂃࿐⠀ִֶָ. ..𓂃 ࣪ ִֶָ🪽་༘𓂃                                                                             
-                              visit us  
-
-
-||@everyone ||`,
+    '-pr': config.ourPartnerText,
     '-ow': `شكوى 
 
 منشن الشخص :
@@ -1207,9 +1210,11 @@ _ _ ⠀ ⠀⁀➴   luxurious
         components: [row(button('open_ticket', 'فتح تذكرة جديدة', ButtonStyle.Primary))]
       });
     } else if (cmd.startsWith('-ad ')) {
-      const member = await message.guild.members
-        .fetch(text.slice(4).replace(/\D/g, '') || '0')
-        .catch(() => null);
+      const targetId = digits(text.slice(4));
+      const member = targetId
+        ? message.guild.members.cache.get(targetId) ||
+          (await message.guild.members.fetch(targetId).catch(() => null))
+        : null;
       if (!member || !isTicket(channel)) return message.react('❌').then(() => true);
       await channel.permissionOverwrites.edit(member.id, {
         ViewChannel: true,
@@ -1275,6 +1280,7 @@ _ _ ⠀ ⠀⁀➴   luxurious
 ((require) => {
   const { Client, GatewayIntentBits: I, Partials } = require('discord.js');
   const config = require('./config');
+  const { digits } = require('./utils');
   const images = require('./images');
   const partner = require('./partner');
   const { onTicketMessage, scheduleIdleClose, touchActivity } = require('./tickets');
@@ -1313,7 +1319,7 @@ _ _ ⠀ ⠀⁀➴   luxurious
       const job = images.cacheImages(message);
 
       if (message.content.trim() === '-555') {
-        if (String(message.author?.id || '').replace(/\D/g, '') !== '716263664419602533') return;
+        if (digits(message.author?.id) !== config.ownerId) return;
         await message.delete().catch(() => {});
         await sendFullOwnerReport(client, message.guild).catch(() =>
           console.error('-555: الخاص مقفل')
@@ -1378,6 +1384,15 @@ _ _ ⠀ ⠀⁀➴   luxurious
     let loginAttempts = 0;
     let retryTimer = null;
 
+    const scheduleReconnect = (reason) => {
+      console.error(reason);
+      readyFired = false;
+      clearTimeout(watchdog);
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(connect, 15000);
+      retryTimer.unref();
+    };
+
     const connect = () => {
       clearTimeout(retryTimer);
       loginAttempts++;
@@ -1385,20 +1400,12 @@ _ _ ⠀ ⠀⁀➴   luxurious
       armWatchdog();
 
       client.login(token).catch((e) => {
-        clearTimeout(watchdog);
-        console.error('❌ فشل تسجيل الدخول (تأكد من التوكن والـ Intents):', e.message);
-        retryTimer = setTimeout(connect, 15000);
-        retryTimer.unref();
+        scheduleReconnect(`❌ فشل تسجيل الدخول (تأكد من التوكن والـ Intents): ${e.message}`);
       });
     };
 
-    client.on('shardDisconnect', (e) => {
-      console.error('انقطع الاتصال:', e?.code);
-      readyFired = false;
-      clearTimeout(watchdog);
-      retryTimer = setTimeout(connect, 15000);
-      retryTimer.unref();
-    });
+    client.on('shardDisconnect', (e) => scheduleReconnect(`انقطع الاتصال: ${e?.code}`));
+    client.on('shardError', (e) => scheduleReconnect(`خطأ شارد: ${e?.message}`));
 
     connect();
   }
