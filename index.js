@@ -636,14 +636,6 @@ ${contextLines || 'لا يوجد'}
   async function hideFromEveryoneExceptAdmins(channel) {
     const guild = channel.guild;
     await guild.roles.fetch().catch(() => null);
-    await guild.members.fetch().catch(() => null);
-
-    // إزالة كل الصلاحيات المخصصة القديمة أولاً حتى لا يبقى لأي عضو أو رتبة إدارية صلاحية رؤية
-    const existingIds = [...channel.permissionOverwrites.cache.keys()];
-    for (const id of existingIds) {
-      if (id === guild.id) continue;
-      await channel.permissionOverwrites.delete(id).catch(() => {});
-    }
 
     const overwrites = [
       {
@@ -656,7 +648,6 @@ ${contextLines || 'لا يوجد'}
       }
     ];
 
-    // السماح فقط للرتب التي تملك Administrator صريح
     for (const role of guild.roles.cache.values()) {
       if (role.id === guild.id) continue;
       if (role.permissions.has(P.Administrator)) {
@@ -667,10 +658,9 @@ ${contextLines || 'لا يوجد'}
       }
     }
 
-    // السماح فقط للأعضاء الذين يملكون Administrator صريح
     for (const member of guild.members.cache.values()) {
       if (member.user.bot) continue;
-      if (member.permissions.has(P.Administrator)) {
+      if (member.permissions.has(P.Administrator) || member.id === guild.ownerId) {
         overwrites.push({
           id: member.id,
           allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles]
@@ -816,9 +806,7 @@ ${contextLines || 'لا يوجد'}
       return message.reply('تم إرسال الإعلان للمراجعة.');
     }
 
-    // إذا إداري أخذ التكت بـ -take يسكت البوت تماماً حتى يُكتب /ai
     if (isTicketAIMuted(message.channel.id)) return;
-
     if (quiet) return;
 
     await message.channel.sendTyping().catch(() => {});
@@ -1342,10 +1330,10 @@ _ _ ⠀ ⠀⁀➴   luxurious
   client.on('messageDelete', safe(images.onDelete));
   client.on('messageReactionAdd', safe(partner.onReaction));
   client.on('error', (e) => console.error('Client:', e.message));
-  client.on('shardDisconnect', (e) => console.error('انقطع الاتصال:', e.code));
 
   let readyFired = false;
   let watchdog = null;
+  let schedulesStarted = false;
 
   const armWatchdog = () => {
     clearTimeout(watchdog);
@@ -1363,8 +1351,19 @@ _ _ ⠀ ⠀⁀➴   luxurious
     readyFired = true;
     clearTimeout(watchdog);
     console.log(`✅ شغال باسم ${client.user.tag}`);
-    schedule(client);
-    scheduleIdleClose(client);
+    if (!schedulesStarted) {
+      schedulesStarted = true;
+      try {
+        schedule(client);
+      } catch (e) {
+        console.error('Schedule report err:', e.message);
+      }
+      try {
+        scheduleIdleClose(client);
+      } catch (e) {
+        console.error('Schedule idle err:', e.message);
+      }
+    }
   };
 
   client.once('clientReady', onReady);
@@ -1381,7 +1380,6 @@ _ _ ⠀ ⠀⁀➴   luxurious
     let retryTimer = null;
 
     const connect = () => {
-      if (readyFired) return;
       clearTimeout(retryTimer);
       loginAttempts++;
       console.log(`🔄 محاولة تسجيل الدخول لديسكورد (#${loginAttempts})...`);
@@ -1395,8 +1393,9 @@ _ _ ⠀ ⠀⁀➴   luxurious
       });
     };
 
-    client.on('shardDisconnect', () => {
-      if (readyFired) return;
+    client.on('shardDisconnect', (e) => {
+      console.error('انقطع الاتصال:', e?.code);
+      readyFired = false;
       clearTimeout(watchdog);
       retryTimer = setTimeout(connect, 15000);
       retryTimer.unref();
